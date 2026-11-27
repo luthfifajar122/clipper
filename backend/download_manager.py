@@ -497,19 +497,6 @@ class DownloadManager:
                 "duration_unknown",
             )
 
-        if duration > settings.max_video_duration_seconds:
-            duration_limit = settings.max_video_duration_seconds
-
-            if duration_limit >= 60:
-                limit_label = f"{duration_limit // 60} menit"
-            else:
-                limit_label = f"{duration_limit} detik"
-
-            raise DownloadLimitExceeded(
-                f"Durasi video melebihi batas {limit_label}.",
-                "duration_limit_exceeded",
-            )
-
         return
 
     def _download(self, job: DownloadJob, job_dir: Path) -> Path:
@@ -570,26 +557,6 @@ class DownloadManager:
                 "total_bytes_estimate"
             )
 
-            if downloaded > settings.max_video_filesize_bytes:
-                message = (
-                    "Ukuran file melebihi batas "
-                    f"{settings.max_video_filesize_bytes // (1024 * 1024)} MB."
-                )
-                self._set_abort(job, "filesize_limit_exceeded", message)
-                raise DownloadLimitExceeded(
-                    message, "filesize_limit_exceeded"
-                )
-
-            if total and total > settings.max_video_filesize_bytes:
-                message = (
-                    "Ukuran file melebihi batas "
-                    f"{settings.max_video_filesize_bytes // (1024 * 1024)} MB."
-                )
-                self._set_abort(job, "filesize_limit_exceeded", message)
-                raise DownloadLimitExceeded(
-                    message, "filesize_limit_exceeded"
-                )
-
             progress = None
             if total and total > 0:
                 progress = min(
@@ -617,16 +584,6 @@ class DownloadManager:
     def _validate_final_file(self, file_path: Path) -> None:
         if not file_path.exists() or not file_path.is_file():
             raise DownloadError("File hasil download tidak ditemukan.")
-
-        if file_path.stat().st_size > settings.max_video_filesize_bytes:
-            file_path.unlink(missing_ok=True)
-            raise DownloadLimitExceeded(
-                (
-                    "Ukuran file melebihi batas "
-                    f"{settings.max_video_filesize_bytes // (1024 * 1024)} MB."
-                ),
-                "filesize_limit_exceeded",
-            )
 
     def _find_downloaded_file(self, job_dir: Path) -> Path:
         candidates: list[Path] = []

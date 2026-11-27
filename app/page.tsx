@@ -175,6 +175,7 @@ export default function Home() {
   const [isStartingDownload, setIsStartingDownload] = useState(false);
   const [isCancellingDownload, setIsCancellingDownload] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [clipJobs, setClipJobs] = useState<ClipJob[]>([]);
   const [clipMode, setClipMode] = useState<ClipMode>("manual");
   const [clipStart, setClipStart] = useState("0");
@@ -205,6 +206,7 @@ export default function Home() {
 
         setDownloadJob(nextJob);
         setDownloadError(null);
+        setDownloadNotice(null);
 
         if (isDownloadActive(nextJob)) {
           timer = setTimeout(poll, 1500);
@@ -218,12 +220,21 @@ export default function Home() {
           setDownloadJob(null);
           setClipJobs([]);
           setClipError(null);
+          setDownloadNotice(null);
           setDownloadError(
             "Job download tidak ditemukan. Silakan mulai download ulang."
           );
           return;
         }
 
+        if (caughtError instanceof ApiError && caughtError.status === 0) {
+          setDownloadError(null);
+          setDownloadNotice("Sedang memproses...");
+          timer = setTimeout(poll, 3000);
+          return;
+        }
+
+        setDownloadNotice(null);
         setDownloadError(
           caughtError instanceof Error
             ? caughtError.message
@@ -368,6 +379,7 @@ export default function Home() {
       setVideoInfo(info);
       setCheckedUrl(trimmedUrl);
       setDownloadError(null);
+      setDownloadNotice(null);
 
       if (!isDownloadActive(downloadJob)) {
         setClipJobs([]);
@@ -401,6 +413,7 @@ export default function Home() {
 
     setIsStartingDownload(true);
     setDownloadError(null);
+    setDownloadNotice(null);
 
     try {
       const job = await startDownload(targetUrl);
@@ -425,6 +438,7 @@ export default function Home() {
 
     setIsCancellingDownload(true);
     setDownloadError(null);
+    setDownloadNotice(null);
 
     try {
       const updatedJob = await cancelDownload(downloadJob.job_id);
@@ -435,6 +449,7 @@ export default function Home() {
         setDownloadJob(null);
         setClipJobs([]);
         setClipError(null);
+        setDownloadNotice(null);
       }
     } catch (caughtError) {
       setDownloadError(
@@ -530,6 +545,22 @@ export default function Home() {
           ? caughtError.message
           : "Gagal menghapus clip."
       );
+    }
+  };
+
+  const focusAutoClipping = () => {
+    const panel = document.getElementById("auto-clipping");
+
+    if (panel) {
+      panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    const input = document.getElementById("youtube-url");
+
+    if (input instanceof HTMLInputElement) {
+      input.scrollIntoView({ behavior: "smooth", block: "center" });
+      input.focus();
     }
   };
 
@@ -892,6 +923,16 @@ export default function Home() {
                   </div>
                 )}
 
+              {downloadNotice && downloadIsActive && (
+                <div className="mt-4 flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-zinc-300">
+                  <Loader2
+                    size={16}
+                    className="animate-spin text-violet-400"
+                  />
+                  <p>{downloadNotice}</p>
+                </div>
+              )}
+
               {downloadError && (
                 <div
                   role="alert"
@@ -904,8 +945,11 @@ export default function Home() {
             </div>
           )}
 
-          {downloadJob && downloadJob.status === "completed" && (
-            <div className="mt-4 rounded-2xl border border-white/10 bg-[#09090b] p-4 md:p-5">
+          {videoInfo && (
+            <div
+              id="auto-clipping"
+              className="mt-4 scroll-mt-6 rounded-2xl border border-white/10 bg-[#09090b] p-4 md:p-5"
+            >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="flex items-start gap-3">
                   <div className="rounded-xl bg-violet-600/20 p-2.5">
@@ -924,7 +968,14 @@ export default function Home() {
                 </span>
               </div>
 
-              <div className="mt-4 inline-flex rounded-xl border border-white/10 bg-white/5 p-1">
+              {downloadJob?.status !== "completed" ? (
+                <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-sm text-zinc-400">
+                  Selesaikan download video terlebih dahulu untuk mengaktifkan
+                  Auto Clipping.
+                </div>
+              ) : (
+                <>
+                  <div className="mt-4 inline-flex rounded-xl border border-white/10 bg-white/5 p-1">
                 <button
                   type="button"
                   onClick={() => setClipMode("manual")}
@@ -1083,6 +1134,8 @@ export default function Home() {
                   ))}
                 </div>
               )}
+                </>
+              )}
 
               {clipError && (
                 <div
@@ -1104,13 +1157,17 @@ export default function Home() {
                 Mencari bagian menarik.
               </p>
             </div>
-            <div className="bg-[#09090b] p-4 rounded-xl">
+            <button
+              type="button"
+              onClick={focusAutoClipping}
+              className="bg-[#09090b] p-4 rounded-xl text-left transition-colors hover:bg-white/5"
+            >
               <Scissors className="text-violet-400 mb-3" />
               <p className="font-medium text-sm">Auto Clipping</p>
               <p className="text-xs text-zinc-500 mt-1">
                 Memotong video otomatis.
               </p>
-            </div>
+            </button>
             <div className="bg-[#09090b] p-4 rounded-xl">
               <Play className="text-violet-400 mb-3" />
               <p className="font-medium text-sm">Auto Subtitle</p>

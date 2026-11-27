@@ -33,12 +33,6 @@ class Settings:
                 str(BASE_DIR / "storage" / "clips"),
             )
         ).expanduser().resolve()
-        self.max_video_duration_seconds = _int_env(
-            "MAX_VIDEO_DURATION_SECONDS", 600
-        )
-        self.max_video_filesize_bytes = (
-            _int_env("MAX_VIDEO_FILESIZE_MB", 200) * 1024 * 1024
-        )
         self.max_concurrent_downloads = _int_env(
             "MAX_CONCURRENT_DOWNLOADS", 1
         )
@@ -52,9 +46,7 @@ class Settings:
         )
         self.max_video_height = _int_env("MAX_VIDEO_HEIGHT", 1080, minimum=144)
         self.max_concurrent_clips = _int_env("MAX_CONCURRENT_CLIPS", 1)
-        self.max_clips_per_request = _int_env("MAX_CLIPS_PER_REQUEST", 20)
         self.min_clip_seconds = _int_env("MIN_CLIP_SECONDS", 1)
-        self.max_clip_seconds = _int_env("MAX_CLIP_SECONDS", 600)
         self.clip_timeout_seconds = _int_env(
             "CLIP_TIMEOUT_SECONDS", 600, minimum=30
         )

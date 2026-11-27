@@ -70,8 +70,6 @@ Configure these environment variables before starting the backend:
 | Variable | Default | Description |
 |---|---:|---|
 | `DOWNLOAD_STORAGE_DIR` | `backend/storage/downloads` | Local storage directory. |
-| `MAX_VIDEO_DURATION_SECONDS` | `600` | Maximum video duration. |
-| `MAX_VIDEO_FILESIZE_MB` | `200` | Maximum downloaded file size. |
 | `MAX_CONCURRENT_DOWNLOADS` | `1` | Maximum parallel downloads. |
 | `MAX_QUEUED_DOWNLOADS` | `5` | Maximum queued downloads. |
 | `DOWNLOAD_TIMEOUT_SECONDS` | `600` | Maximum total download time. |
@@ -116,9 +114,7 @@ Auto Clipping works on a completed Stage 2 download. It supports two modes:
 |---|---:|---|
 | `CLIP_STORAGE_DIR` | `backend/storage/clips` | Local clip storage directory. |
 | `MAX_CONCURRENT_CLIPS` | `1` | Maximum clips processed in parallel. |
-| `MAX_CLIPS_PER_REQUEST` | `20` | Maximum clips created by one Auto Split request. |
 | `MIN_CLIP_SECONDS` | `1` | Minimum clip duration. |
-| `MAX_CLIP_SECONDS` | `600` | Maximum manual clip duration. |
 | `CLIP_TIMEOUT_SECONDS` | `600` | Maximum ffmpeg processing time per clip. |
 
 Clip retention uses the same `DOWNLOAD_RETENTION_HOURS` setting as downloads. Completed clips are stored per clip under `CLIP_STORAGE_DIR/<clip_id>/clip.mp4`. The clip storage directory is not served as a static directory; files are only available through a valid `clip_id`.

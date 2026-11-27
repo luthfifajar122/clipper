@@ -9,7 +9,6 @@ from config import settings
 from download_manager import (
     DownloadCancelled,
     DownloadJob,
-    DownloadLimitExceeded,
     DownloadManager,
     FileNotFoundForJobError,
     JobNotReadyError,
@@ -30,6 +29,30 @@ class DownloadManagerTests(unittest.TestCase):
                     manager.start_download("https://example.com/video")
             finally:
                 manager.shutdown()
+
+    def test_validate_info_allows_video_longer_than_ten_minutes(self):
+        with TemporaryDirectory() as temporary_directory:
+            manager = self._create_manager(Path(temporary_directory))
+            job = DownloadJob(
+                job_id="long-job",
+                url="https://youtu.be/dQw4w9WgXcQ",
+                video_id="dQw4w9WgXcQ",
+                status="validating",
+            )
+
+            try:
+                manager._validate_info(
+                    job,
+                    {
+                        "duration": 3600,
+                        "title": "Long Video",
+                        "id": "dQw4w9WgXcQ",
+                    },
+                )
+            finally:
+                manager.shutdown()
+
+            self.assertEqual(job.duration, 3600.0)
 
     def test_cleanup_keeps_active_jobs_and_removes_expired_jobs(self):
         with TemporaryDirectory() as temporary_directory:
@@ -191,7 +214,7 @@ class DownloadManagerTests(unittest.TestCase):
             finally:
                 manager.shutdown()
 
-    def test_progress_hook_aborts_when_filesize_exceeds_limit(self):
+    def test_progress_hook_allows_large_files(self):
         with TemporaryDirectory() as temporary_directory:
             manager = self._create_manager(Path(temporary_directory))
             job = DownloadJob(
@@ -200,28 +223,24 @@ class DownloadManagerTests(unittest.TestCase):
                 video_id="dQw4w9WgXcQ",
                 status="downloading",
             )
+            large_size = 10**12
 
             try:
-                with self.assertRaises(DownloadLimitExceeded):
-                    manager._progress_hook(
-                        job,
-                        {
-                            "status": "downloading",
-                            "downloaded_bytes": (
-                                settings.max_video_filesize_bytes + 1
-                            ),
-                            "total_bytes": (
-                                settings.max_video_filesize_bytes + 1
-                            ),
-                        },
-                    )
+                manager._progress_hook(
+                    job,
+                    {
+                        "status": "downloading",
+                        "downloaded_bytes": large_size,
+                        "total_bytes": large_size,
+                    },
+                )
             finally:
                 manager.shutdown()
 
-            self.assertEqual(
-                job.error_code,
-                "filesize_limit_exceeded",
-            )
+            self.assertEqual(job.status, "downloading")
+            self.assertEqual(job.downloaded_bytes, large_size)
+            self.assertEqual(job.total_bytes, large_size)
+            self.assertEqual(job.error_code, None)
 
 
 if __name__ == "__main__":

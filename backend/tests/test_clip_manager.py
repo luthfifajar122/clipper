@@ -39,6 +39,25 @@ class ClipManagerTests(unittest.TestCase):
 
             self.assertEqual(segments, [(5.0, 10.0)])
 
+    def test_manual_allows_clip_longer_than_ten_minutes(self):
+        with TemporaryDirectory() as temporary_directory:
+            manager = self._create_manager(Path(temporary_directory))
+
+            try:
+                segments = manager._plan_segments(
+                    ClipRequest(
+                        job_id="source",
+                        mode="manual",
+                        start_seconds=0,
+                        end_seconds=1200,
+                    ),
+                    1800.0,
+                )
+            finally:
+                manager.shutdown()
+
+            self.assertEqual(segments, [(0.0, 1200.0)])
+
     def test_manual_rejects_invalid_ranges(self):
         with TemporaryDirectory() as temporary_directory:
             manager = self._create_manager(Path(temporary_directory))
@@ -93,22 +112,25 @@ class ClipManagerTests(unittest.TestCase):
                 [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0), (15.0, 19.0)],
             )
 
-    def test_auto_split_rejects_too_many_clips(self):
+    def test_auto_split_allows_many_clips(self):
         with TemporaryDirectory() as temporary_directory:
             manager = self._create_manager(Path(temporary_directory))
 
             try:
-                with self.assertRaises(ClipValidationError):
-                    manager._plan_segments(
-                        ClipRequest(
-                            job_id="source",
-                            mode="auto",
-                            split_seconds=1,
-                        ),
-                        600.0,
-                    )
+                segments = manager._plan_segments(
+                    ClipRequest(
+                        job_id="source",
+                        mode="auto",
+                        split_seconds=1,
+                    ),
+                    600.0,
+                )
             finally:
                 manager.shutdown()
+
+            self.assertEqual(len(segments), 600)
+            self.assertEqual(segments[0], (0.0, 1.0))
+            self.assertEqual(segments[-1], (599.0, 600.0))
 
     def test_start_clips_creates_jobs(self):
         with TemporaryDirectory() as temporary_directory:
@@ -141,6 +163,41 @@ class ClipManagerTests(unittest.TestCase):
                 manager.shutdown()
 
             self.assertEqual(len(jobs), 4)
+            self.assertTrue(
+                all(job["status"] == "queued" for job in jobs)
+            )
+
+    def test_start_clips_allows_more_than_twenty_clips(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            storage_dir = root / "clips"
+            source_path = root / "source.mp4"
+            source_path.write_bytes(b"source")
+            manager = self._create_manager(storage_dir)
+            original_storage_dir = settings.storage_dir
+            settings.storage_dir = root
+
+            try:
+                with patch.object(manager, "_run_clip", lambda clip_id: None):
+                    jobs = manager.start_clips(
+                        ClipRequest(
+                            job_id="source",
+                            mode="auto",
+                            split_seconds=1,
+                        ),
+                        {
+                            "source_job_id": "source",
+                            "file_path": source_path,
+                            "duration": 25.0,
+                            "title": "Test Video",
+                            "video_id": "test",
+                        },
+                    )
+            finally:
+                settings.storage_dir = original_storage_dir
+                manager.shutdown()
+
+            self.assertEqual(len(jobs), 25)
             self.assertTrue(
                 all(job["status"] == "queued" for job in jobs)
             )

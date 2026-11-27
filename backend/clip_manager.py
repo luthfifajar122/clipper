@@ -126,20 +126,6 @@ class ClipManager:
 
         segments = self._plan_segments(request, duration)
 
-        active_count = sum(
-            1
-            for job in self._jobs.values()
-            if job.status in ACTIVE_CLIP_STATUSES
-        )
-        max_active_clips = (
-            settings.max_concurrent_clips + settings.max_clips_per_request
-        )
-
-        if active_count + len(segments) > max_active_clips:
-            raise ClipQueueFullError(
-                "Antrean clip penuh. Coba lagi beberapa saat lagi."
-            )
-
         jobs: list[ClipJob] = []
 
         for start_seconds, end_seconds in segments:
@@ -331,12 +317,6 @@ class ClipManager:
                     f"{settings.min_clip_seconds} detik."
                 )
 
-            if clip_duration > settings.max_clip_seconds:
-                raise ClipValidationError(
-                    "Durasi clip maksimal "
-                    f"{settings.max_clip_seconds} detik."
-                )
-
             return [(start_seconds, end_seconds)]
 
         split_seconds = request.split_seconds
@@ -363,12 +343,6 @@ class ClipManager:
             end_seconds = min(start_seconds + split_seconds, duration)
             segments.append((start_seconds, end_seconds))
             start_seconds = end_seconds
-
-        if len(segments) > settings.max_clips_per_request:
-            raise ClipValidationError(
-                "Jumlah clip melebihi batas "
-                f"{settings.max_clips_per_request} clip per permintaan."
-            )
 
         return segments
 
