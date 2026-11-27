@@ -18,6 +18,97 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Local Development
+
+The dashboard calls the FastAPI backend directly from the browser, so both servers need to be running.
+
+1. Configure the frontend API URL:
+
+   ```bash
+   cp .env.example .env.local
+   ```
+
+   The default value is `http://localhost:8000`.
+
+2. Start the backend:
+
+   ```bash
+   cd backend
+   source venv/bin/activate
+   uvicorn main:app --reload --port 8000
+   ```
+
+   The backend allows `http://localhost:3000` and `http://127.0.0.1:3000` by default. Override this with the `CORS_ORIGINS` environment variable if needed.
+
+3. Start the frontend from the project root:
+
+   ```bash
+   npm run dev
+   ```
+
+4. Open [http://localhost:3000](http://localhost:3000), paste a YouTube URL, and click **Periksa Video** to load its metadata.
+
+## Video Download (Stage 2)
+
+After metadata is loaded, click **Download Video** to start a download. The frontend polls the backend and shows progress, speed, and ETA.
+
+### Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/downloads` | Start a download. Body: `{"url": "https://..."}`. |
+| `GET` | `/downloads/{job_id}` | Get download status and progress. |
+| `GET` | `/downloads/{job_id}/file` | Download the completed file. |
+| `DELETE` | `/downloads/{job_id}` | Cancel an active download or delete a completed file. |
+
+The `POST /video-info` endpoint and its response contract are unchanged.
+
+### Download limits
+
+Configure these environment variables before starting the backend:
+
+| Variable | Default | Description |
+|---|---:|---|
+| `DOWNLOAD_STORAGE_DIR` | `backend/storage/downloads` | Local storage directory. |
+| `MAX_VIDEO_DURATION_SECONDS` | `600` | Maximum video duration. |
+| `MAX_VIDEO_FILESIZE_MB` | `200` | Maximum downloaded file size. |
+| `MAX_CONCURRENT_DOWNLOADS` | `1` | Maximum parallel downloads. |
+| `MAX_QUEUED_DOWNLOADS` | `5` | Maximum queued downloads. |
+| `DOWNLOAD_TIMEOUT_SECONDS` | `600` | Maximum total download time. |
+| `DOWNLOAD_RETENTION_HOURS` | `24` | Retention for completed files. |
+| `MAX_VIDEO_HEIGHT` | `1080` | Maximum video height selected by yt-dlp. |
+
+Completed files are stored per job under `DOWNLOAD_STORAGE_DIR/<job_id>/`. The storage directory is not served as a static directory; files are only available through a valid `job_id`.
+
+### Job registry limitation
+
+Download jobs are kept in memory in a single backend process. Run Uvicorn with one worker (the default) for Stage 2:
+
+```bash
+uvicorn main:app --reload --port 8000
+```
+
+Restarting the backend clears the in-memory job registry. Active downloads are interrupted, and clients must start a new download after a restart. Files left on disk by a restart are treated as orphaned storage and removed by cleanup once they exceed the retention period. Multi-worker deployments would require a shared job store such as Redis or SQLite.
+
+The download feature uses `yt-dlp` through its Python API and requires `ffmpeg` for merging video and audio streams. No Gemini, AI Highlight, auto clipping, or auto subtitle features are implemented in this stage.
+
+### Tests
+
+Run the backend unit tests from the `backend` directory:
+
+```bash
+source venv/bin/activate
+python -m unittest discover -s tests -t . -v
+```
+
+Run the frontend checks from the project root:
+
+```bash
+npm run lint
+npx tsc --noEmit
+npm run build
+```
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
 ## Learn More
