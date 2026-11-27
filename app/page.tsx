@@ -22,11 +22,19 @@ import {
 } from "lucide-react";
 import {
   ApiError,
+  cancelClip,
   cancelDownload,
   fetchVideoInfo,
+  getClipFileUrl,
+  getClipStatus,
   getDownloadFileUrl,
   getDownloadStatus,
+  startClips,
   startDownload,
+  type ClipJob,
+  type ClipMode,
+  type ClipRequest,
+  type ClipStatus,
   type DownloadJob,
   type DownloadStatus,
   type VideoInfo,
@@ -50,9 +58,26 @@ const DOWNLOAD_STATUS_LABELS: Record<DownloadStatus, string> = {
   expired: "Kedaluwarsa",
 };
 
+const ACTIVE_CLIP_STATUSES: ClipStatus[] = ["queued", "processing"];
+
+const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
+  queued: "Mengantre",
+  processing: "Memotong",
+  completed: "Selesai",
+  failed: "Gagal",
+  cancelled: "Dibatalkan",
+  expired: "Kedaluwarsa",
+};
+
 function isDownloadActive(job: DownloadJob | null) {
   return Boolean(
     job && ACTIVE_DOWNLOAD_STATUSES.includes(job.status)
+  );
+}
+
+function isClipActive(job: ClipJob | null) {
+  return Boolean(
+    job && ACTIVE_CLIP_STATUSES.includes(job.status)
   );
 }
 
@@ -150,6 +175,13 @@ export default function Home() {
   const [isStartingDownload, setIsStartingDownload] = useState(false);
   const [isCancellingDownload, setIsCancellingDownload] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [clipJobs, setClipJobs] = useState<ClipJob[]>([]);
+  const [clipMode, setClipMode] = useState<ClipMode>("manual");
+  const [clipStart, setClipStart] = useState("0");
+  const [clipEnd, setClipEnd] = useState("");
+  const [clipSplit, setClipSplit] = useState("30");
+  const [isStartingClips, setIsStartingClips] = useState(false);
+  const [clipError, setClipError] = useState<string | null>(null);
 
   const activeDownloadJobId = isDownloadActive(downloadJob)
     ? downloadJob?.job_id ?? null
@@ -184,6 +216,8 @@ export default function Home() {
 
         if (caughtError instanceof ApiError && caughtError.status === 404) {
           setDownloadJob(null);
+          setClipJobs([]);
+          setClipError(null);
           setDownloadError(
             "Job download tidak ditemukan. Silakan mulai download ulang."
           );
@@ -210,6 +244,112 @@ export default function Home() {
     };
   }, [activeDownloadJobId]);
 
+  const activeClipKey = clipJobs
+    .filter(isClipActive)
+    .map((job) => job.clip_id)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    if (!activeClipKey) {
+      return;
+    }
+
+    const clipIds = activeClipKey.split(",");
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = async () => {
+      const results = await Promise.all(
+        clipIds.map(async (clipId) => {
+          try {
+            return {
+              clipId,
+              job: await getClipStatus(clipId),
+              error: null,
+            };
+          } catch (caughtError) {
+            return {
+              clipId,
+              job: null,
+              error: caughtError,
+            };
+          }
+        })
+      );
+
+      if (cancelled) {
+        return;
+      }
+
+      let firstError: string | null = null;
+      let hasActiveClip = false;
+
+      for (const result of results) {
+        if (result.job) {
+          if (isClipActive(result.job)) {
+            hasActiveClip = true;
+          }
+          continue;
+        }
+
+        if (
+          result.error instanceof ApiError &&
+          result.error.status === 404
+        ) {
+          continue;
+        }
+
+        if (result.error instanceof Error) {
+          firstError = firstError ?? result.error.message;
+        } else {
+          firstError = firstError ?? "Gagal memeriksa status clip.";
+        }
+      }
+
+      setClipJobs((currentJobs) =>
+        currentJobs.map((job) => {
+          const result = results.find(
+            (candidate) => candidate.clipId === job.clip_id
+          );
+
+          if (!result || result.job) {
+            return result?.job ?? job;
+          }
+
+          if (
+            result.error instanceof ApiError &&
+            result.error.status === 404
+          ) {
+            return {
+              ...job,
+              status: "failed",
+              error: "Clip tidak ditemukan.",
+              error_code: "not_found",
+            };
+          }
+
+          return job;
+        })
+      );
+      setClipError(firstError);
+
+      if (hasActiveClip) {
+        timer = setTimeout(poll, 1500);
+      }
+    };
+
+    timer = setTimeout(poll, 1000);
+
+    return () => {
+      cancelled = true;
+
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [activeClipKey]);
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -228,6 +368,12 @@ export default function Home() {
       setVideoInfo(info);
       setCheckedUrl(trimmedUrl);
       setDownloadError(null);
+
+      if (!isDownloadActive(downloadJob)) {
+        setClipJobs([]);
+        setClipError(null);
+      }
+
       setDownloadJob((currentJob) =>
         isDownloadActive(currentJob) ? currentJob : null
       );
@@ -259,6 +405,8 @@ export default function Home() {
     try {
       const job = await startDownload(targetUrl);
       setDownloadJob(job);
+      setClipJobs([]);
+      setClipError(null);
     } catch (caughtError) {
       setDownloadError(
         caughtError instanceof Error
@@ -285,6 +433,8 @@ export default function Home() {
         setDownloadJob(updatedJob);
       } else {
         setDownloadJob(null);
+        setClipJobs([]);
+        setClipError(null);
       }
     } catch (caughtError) {
       setDownloadError(
@@ -294,6 +444,92 @@ export default function Home() {
       );
     } finally {
       setIsCancellingDownload(false);
+    }
+  };
+
+  const handleStartClips = async () => {
+    if (
+      !downloadJob ||
+      downloadJob.status !== "completed" ||
+      isStartingClips
+    ) {
+      return;
+    }
+
+    setIsStartingClips(true);
+    setClipError(null);
+
+    try {
+      const payload: ClipRequest = {
+        job_id: downloadJob.job_id,
+        mode: clipMode,
+      };
+
+      if (clipMode === "manual") {
+        const startSeconds = Number(clipStart);
+        const endSeconds = Number(clipEnd);
+
+        if (
+          !clipStart.trim() ||
+          !clipEnd.trim() ||
+          !Number.isFinite(startSeconds) ||
+          !Number.isFinite(endSeconds)
+        ) {
+          throw new Error("Isi waktu mulai dan selesai dalam detik.");
+        }
+
+        payload.start_seconds = startSeconds;
+        payload.end_seconds = endSeconds;
+      } else {
+        const splitSeconds = Number(clipSplit);
+
+        if (
+          !clipSplit.trim() ||
+          !Number.isFinite(splitSeconds) ||
+          splitSeconds <= 0
+        ) {
+          throw new Error("Isi durasi split dalam detik.");
+        }
+
+        payload.split_seconds = splitSeconds;
+      }
+
+      const jobs = await startClips(payload);
+      setClipJobs((currentJobs) => [...currentJobs, ...jobs]);
+    } catch (caughtError) {
+      setClipError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Gagal membuat clip."
+      );
+    } finally {
+      setIsStartingClips(false);
+    }
+  };
+
+  const handleDeleteClip = async (clipId: string) => {
+    setClipError(null);
+
+    try {
+      const updatedClip = await cancelClip(clipId);
+
+      if (updatedClip) {
+        setClipJobs((currentJobs) =>
+          currentJobs.map((job) =>
+            job.clip_id === clipId ? updatedClip : job
+          )
+        );
+      } else {
+        setClipJobs((currentJobs) =>
+          currentJobs.filter((job) => job.clip_id !== clipId)
+        );
+      }
+    } catch (caughtError) {
+      setClipError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Gagal menghapus clip."
+      );
     }
   };
 
@@ -663,6 +899,198 @@ export default function Home() {
                 >
                   <AlertCircle size={18} className="mt-0.5 shrink-0" />
                   <p>{downloadError}</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {downloadJob && downloadJob.status === "completed" && (
+            <div className="mt-4 rounded-2xl border border-white/10 bg-[#09090b] p-4 md:p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-xl bg-violet-600/20 p-2.5">
+                    <Scissors size={18} className="text-violet-400" />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold">Auto Clipping</h4>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Potong video menjadi klip pendek.
+                    </p>
+                  </div>
+                </div>
+
+                <span className="inline-flex w-fit items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
+                  {clipJobs.length} klip
+                </span>
+              </div>
+
+              <div className="mt-4 inline-flex rounded-xl border border-white/10 bg-white/5 p-1">
+                <button
+                  type="button"
+                  onClick={() => setClipMode("manual")}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    clipMode === "manual"
+                      ? "bg-violet-600 text-white"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClipMode("auto")}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    clipMode === "auto"
+                      ? "bg-violet-600 text-white"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Auto Split
+                </button>
+              </div>
+
+              {clipMode === "manual" ? (
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <label className="text-xs text-zinc-400">
+                    Mulai (detik)
+                    <input
+                      value={clipStart}
+                      onChange={(event) => setClipStart(event.target.value)}
+                      inputMode="decimal"
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500"
+                    />
+                  </label>
+                  <label className="text-xs text-zinc-400">
+                    Selesai (detik)
+                    <input
+                      value={clipEnd}
+                      onChange={(event) => setClipEnd(event.target.value)}
+                      inputMode="decimal"
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <label className="text-xs text-zinc-400">
+                    Durasi split (detik)
+                    <input
+                      value={clipSplit}
+                      onChange={(event) => setClipSplit(event.target.value)}
+                      inputMode="decimal"
+                      className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500 sm:max-w-xs"
+                    />
+                  </label>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Video dipotong otomatis setiap {clipSplit || "?"} detik.
+                  </p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleStartClips}
+                disabled={isStartingClips}
+                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
+              >
+                {isStartingClips ? (
+                  <Loader2 size={17} className="animate-spin" />
+                ) : (
+                  <Scissors size={17} />
+                )}
+                {isStartingClips
+                  ? "Memproses..."
+                  : clipMode === "manual"
+                    ? "Potong Klip"
+                    : "Split Otomatis"}
+              </button>
+
+              {clipJobs.length > 0 && (
+                <div className="mt-5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h5 className="text-sm font-semibold">Daftar Klip</h5>
+                    <span className="text-xs text-zinc-500">
+                      {clipJobs.length} klip
+                    </span>
+                  </div>
+
+                  {clipJobs.map((job) => (
+                    <div
+                      key={job.clip_id}
+                      className="rounded-xl border border-white/10 bg-white/[0.02] p-3"
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium">
+                            {formatDuration(job.start_seconds)} -{" "}
+                            {formatDuration(job.end_seconds)}
+                          </p>
+                          <p className="mt-1 text-xs text-zinc-500">
+                            {CLIP_STATUS_LABELS[job.status]}
+                            {isClipActive(job) && job.progress !== null
+                              ? ` • ${job.progress.toFixed(1)}%`
+                              : ""}
+                          </p>
+                          {job.error && (
+                            <p className="mt-1 text-xs text-red-300">
+                              {job.error}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {job.status === "completed" && (
+                            <a
+                              href={getClipFileUrl(job.clip_id)}
+                              className="inline-flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold hover:bg-violet-500"
+                            >
+                              <Download size={15} />
+                              Simpan
+                            </a>
+                          )}
+
+                          {job.status !== "expired" && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteClip(job.clip_id)}
+                              className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300 hover:bg-white/5"
+                            >
+                              {isClipActive(job) ? (
+                                <X size={15} />
+                              ) : (
+                                <Trash2 size={15} />
+                              )}
+                              {isClipActive(job) ? "Batalkan" : "Hapus"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isClipActive(job) && (
+                        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                          <div
+                            className="h-full rounded-full bg-violet-500 transition-all"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(0, job.progress ?? 0)
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {clipError && (
+                <div
+                  role="alert"
+                  className="mt-4 flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+                >
+                  <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                  <p>{clipError}</p>
                 </div>
               )}
             </div>

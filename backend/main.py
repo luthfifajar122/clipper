@@ -8,6 +8,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
+from clip_manager import (
+    ClipFileNotFoundError,
+    ClipManager,
+    ClipNotFoundError,
+    ClipNotReadyError,
+    ClipQueueFullError,
+    ClipValidationError,
+)
 from download_manager import (
     DownloadManager,
     FileNotFoundForJobError,
@@ -15,7 +23,12 @@ from download_manager import (
     JobNotReadyError,
     QueueFullError,
 )
-from schemas import DownloadJobResponse, DownloadRequest
+from schemas import (
+    ClipRequest,
+    ClipResponse,
+    DownloadJobResponse,
+    DownloadRequest,
+)
 from validation import validate_youtube_url
 
 
@@ -29,16 +42,20 @@ cors_origins = [
 ]
 
 download_manager = DownloadManager()
+clip_manager = ClipManager()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     download_manager.cleanup_expired()
+    clip_manager.cleanup_expired()
     download_manager.start_cleanup()
+    clip_manager.start_cleanup()
 
     try:
         yield
     finally:
+        clip_manager.shutdown()
         download_manager.shutdown()
 
 
@@ -167,6 +184,71 @@ def delete_download(job_id: str):
         payload = DownloadJobResponse.model_validate(job).model_dump(
             mode="json"
         )
+        return JSONResponse(status_code=202, content=payload)
+
+    return Response(status_code=204)
+
+
+@app.post(
+    "/clips",
+    response_model=list[ClipResponse],
+    status_code=202,
+)
+def start_clips(request: ClipRequest):
+    try:
+        source = download_manager.get_source(request.job_id)
+    except JobNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except JobNotReadyError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except FileNotFoundForJobError as error:
+        raise HTTPException(status_code=410, detail=str(error))
+
+    try:
+        jobs = clip_manager.start_clips(request, source)
+    except ClipValidationError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except ClipQueueFullError as error:
+        raise HTTPException(status_code=429, detail=str(error))
+
+    return jobs
+
+
+@app.get("/clips/{clip_id}", response_model=ClipResponse)
+def clip_status(clip_id: str):
+    try:
+        return clip_manager.get_status(clip_id)
+    except ClipNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+
+@app.get("/clips/{clip_id}/file")
+def clip_file(clip_id: str):
+    try:
+        file_path, filename, media_type = clip_manager.get_file(clip_id)
+    except ClipNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ClipNotReadyError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except ClipFileNotFoundError as error:
+        raise HTTPException(status_code=410, detail=str(error))
+
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        filename=filename,
+    )
+
+
+@app.delete("/clips/{clip_id}")
+def delete_clip(clip_id: str):
+    try:
+        outcome, job = clip_manager.delete_clip(clip_id)
+    except ClipNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+    if outcome == "cancelling" and job is not None:
+        payload = ClipResponse.model_validate(job).model_dump(mode="json")
         return JSONResponse(status_code=202, content=payload)
 
     return Response(status_code=204)

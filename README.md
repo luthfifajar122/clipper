@@ -92,6 +92,39 @@ Restarting the backend clears the in-memory job registry. Active downloads are i
 
 The download feature uses `yt-dlp` through its Python API and requires `ffmpeg` for merging video and audio streams. No Gemini, AI Highlight, auto clipping, or auto subtitle features are implemented in this stage.
 
+## Auto Clipping (Stage 3)
+
+Auto Clipping works on a completed Stage 2 download. It supports two modes:
+
+- **Manual**: enter `start_seconds` and `end_seconds` to cut one clip.
+- **Auto Split**: enter `split_seconds` to split the whole video into fixed-duration clips.
+
+### Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/clips` | Start one or more clips. Body: `{"job_id": "...", "mode": "manual", "start_seconds": 0, "end_seconds": 30}`. |
+| `GET` | `/clips/{clip_id}` | Get clip status and progress. |
+| `GET` | `/clips/{clip_id}/file` | Download the completed clip. |
+| `DELETE` | `/clips/{clip_id}` | Cancel an active clip or delete a completed clip. |
+
+`POST /clips` returns a list of clip jobs. Manual mode returns one clip; Auto Split returns one clip per segment.
+
+### Clip limits
+
+| Variable | Default | Description |
+|---|---:|---|
+| `CLIP_STORAGE_DIR` | `backend/storage/clips` | Local clip storage directory. |
+| `MAX_CONCURRENT_CLIPS` | `1` | Maximum clips processed in parallel. |
+| `MAX_CLIPS_PER_REQUEST` | `20` | Maximum clips created by one Auto Split request. |
+| `MIN_CLIP_SECONDS` | `1` | Minimum clip duration. |
+| `MAX_CLIP_SECONDS` | `600` | Maximum manual clip duration. |
+| `CLIP_TIMEOUT_SECONDS` | `600` | Maximum ffmpeg processing time per clip. |
+
+Clip retention uses the same `DOWNLOAD_RETENTION_HOURS` setting as downloads. Completed clips are stored per clip under `CLIP_STORAGE_DIR/<clip_id>/clip.mp4`. The clip storage directory is not served as a static directory; files are only available through a valid `clip_id`.
+
+Auto Clipping requires `ffmpeg`. It re-encodes clips with H.264/AAC for accurate cut points. No AI Highlight or Auto Subtitle features are implemented in this stage.
+
 ### Tests
 
 Run the backend unit tests from the `backend` directory:

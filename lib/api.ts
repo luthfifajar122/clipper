@@ -46,6 +46,39 @@ export class ApiError extends Error {
   }
 }
 
+export type ClipStatus =
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export type ClipMode = "manual" | "auto";
+
+export type ClipJob = {
+  clip_id: string;
+  source_job_id: string;
+  mode: ClipMode;
+  status: ClipStatus;
+  progress: number | null;
+  start_seconds: number;
+  end_seconds: number;
+  filename: string | null;
+  error: string | null;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ClipRequest = {
+  job_id: string;
+  mode: ClipMode;
+  start_seconds?: number;
+  end_seconds?: number;
+  split_seconds?: number;
+};
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 
 function getApiBaseUrl() {
@@ -167,4 +200,55 @@ export async function cancelDownload(
 
 export function getDownloadFileUrl(jobId: string) {
   return `${getApiBaseUrl()}/downloads/${encodeURIComponent(jobId)}/file`;
+}
+
+export async function startClips(payload: ClipRequest): Promise<ClipJob[]> {
+  return requestJson<ClipJob[]>("/clips", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getClipStatus(clipId: string): Promise<ClipJob> {
+  return requestJson<ClipJob>(`/clips/${encodeURIComponent(clipId)}`);
+}
+
+export async function cancelClip(
+  clipId: string
+): Promise<ClipJob | null> {
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `${getApiBaseUrl()}/clips/${encodeURIComponent(clipId)}`,
+      { method: "DELETE" }
+    );
+  } catch {
+    throw new ApiError(
+      "Tidak dapat terhubung ke server. Pastikan backend berjalan.",
+      0
+    );
+  }
+
+  if (response.status === 204) {
+    return null;
+  }
+
+  const payload = await parseJson(response);
+
+  if (!response.ok) {
+    throw new ApiError(
+      getErrorMessage(payload) ?? "Gagal menghapus clip.",
+      response.status
+    );
+  }
+
+  return payload as ClipJob;
+}
+
+export function getClipFileUrl(clipId: string) {
+  return `${getApiBaseUrl()}/clips/${encodeURIComponent(clipId)}/file`;
 }

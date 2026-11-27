@@ -37,3 +37,38 @@ class DownloadJobResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     deduplicated: bool = False
+
+
+ClipStatus = Literal[
+    "queued",
+    "processing",
+    "completed",
+    "failed",
+    "cancelled",
+    "expired",
+]
+
+ClipMode = Literal["manual", "auto"]
+
+
+class ClipRequest(BaseModel):
+    job_id: str
+    mode: ClipMode
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    split_seconds: float | None = None
+
+
+class ClipResponse(BaseModel):
+    clip_id: str
+    source_job_id: str
+    mode: ClipMode
+    status: ClipStatus
+    progress: float | None = None
+    start_seconds: float
+    end_seconds: float
+    filename: str | None = None
+    error: str | None = None
+    error_code: str | None = None
+    created_at: datetime
+    updated_at: datetime

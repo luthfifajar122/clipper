@@ -166,7 +166,7 @@ class DownloadManager:
 
             return self._job_to_dict(job)
 
-    def get_file(self, job_id: str) -> tuple[Path, str, str]:
+    def get_source(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
 
@@ -178,11 +178,31 @@ class DownloadManager:
 
             file_path = job.file_path
             filename = job.filename
+            title = job.title
+            duration = job.duration
+            video_id = job.video_id
 
-        if not file_path or not filename or not file_path.exists():
+        if not file_path or not file_path.exists():
             raise FileNotFoundForJobError("File hasil download tidak tersedia.")
 
         if not is_path_within(file_path, self.storage_dir):
+            raise FileNotFoundForJobError("File hasil download tidak tersedia.")
+
+        return {
+            "source_job_id": job_id,
+            "file_path": file_path,
+            "filename": filename,
+            "title": title,
+            "duration": duration,
+            "video_id": video_id,
+        }
+
+    def get_file(self, job_id: str) -> tuple[Path, str, str]:
+        source = self.get_source(job_id)
+        file_path = source["file_path"]
+        filename = source["filename"]
+
+        if not filename:
             raise FileNotFoundForJobError("File hasil download tidak tersedia.")
 
         media_type = (
