@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 
 ACTIVE_CLIP_STATUSES = {"queued", "processing"}
 
+CLIP_WIDTH = 1080
+CLIP_HEIGHT = 1920
+CLIP_VIDEO_FILTER = (
+    f"scale={CLIP_WIDTH}:{CLIP_HEIGHT}:force_original_aspect_ratio=increase,"
+    f"crop={CLIP_WIDTH}:{CLIP_HEIGHT},setsar=1"
+)
+
 
 class ClipManagerError(Exception):
     pass
@@ -459,6 +466,10 @@ class ClipManager:
             str(source_path),
             "-t",
             f"{duration:.3f}",
+            "-vf",
+            CLIP_VIDEO_FILTER,
+            "-pix_fmt",
+            "yuv420p",
             "-c:v",
             "libx264",
             "-preset",

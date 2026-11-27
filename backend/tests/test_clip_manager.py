@@ -5,6 +5,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from clip_manager import (
+    CLIP_HEIGHT,
+    CLIP_VIDEO_FILTER,
+    CLIP_WIDTH,
     ClipFileNotFoundError,
     ClipJob,
     ClipManager,
@@ -17,6 +20,15 @@ from schemas import ClipRequest
 
 
 class ClipManagerTests(unittest.TestCase):
+    def test_clip_output_is_vertical_1080x1920_h264(self):
+        self.assertEqual((CLIP_WIDTH, CLIP_HEIGHT), (1080, 1920))
+        self.assertIn(
+            "scale=1080:1920:force_original_aspect_ratio=increase",
+            CLIP_VIDEO_FILTER,
+        )
+        self.assertIn("crop=1080:1920", CLIP_VIDEO_FILTER)
+        self.assertIn("setsar=1", CLIP_VIDEO_FILTER)
+
     def _create_manager(self, storage_dir: Path) -> ClipManager:
         return ClipManager(storage_dir=storage_dir, max_workers=1)
 
