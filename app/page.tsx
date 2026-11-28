@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Scissors,
   Play,
@@ -37,6 +37,7 @@ import {
   type ClipStatus,
   type DownloadJob,
   type DownloadStatus,
+  type EditSegment,
   type VideoInfo,
 } from "@/lib/api";
 
@@ -165,6 +166,39 @@ function formatDuration(seconds: number | null) {
   return `${minutes}:${pad(remainingSeconds)}`;
 }
 
+function parseTimestamp(value: string): number | null {
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? seconds : null;
+  }
+
+  const parts = trimmed.split(":");
+
+  if (parts.length < 2 || parts.length > 3) {
+    return null;
+  }
+
+  const numbers = parts.map((part) => Number(part));
+
+  if (numbers.some((part) => !Number.isFinite(part) || part < 0)) {
+    return null;
+  }
+
+  let seconds = 0;
+
+  for (const part of numbers) {
+    seconds = seconds * 60 + part;
+  }
+
+  return seconds;
+}
+
 export default function Home() {
   const [url, setUrl] = useState("");
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
@@ -181,6 +215,12 @@ export default function Home() {
   const [clipStart, setClipStart] = useState("0");
   const [clipEnd, setClipEnd] = useState("");
   const [clipSplit, setClipSplit] = useState("30");
+  const [clipTracking, setClipTracking] = useState(false);
+  const [clipCrop, setClipCrop] = useState({ x: 0.5, y: 0.5 });
+  const [editStage, setEditStage] = useState<"range" | "crop">("range");
+  const [editSegments, setEditSegments] = useState<EditSegment[]>([]);
+  const [activeSegment, setActiveSegment] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isStartingClips, setIsStartingClips] = useState(false);
   const [clipError, setClipError] = useState<string | null>(null);
 
@@ -462,6 +502,96 @@ export default function Home() {
     }
   };
 
+  const handleStartEditStage = () => {
+    const startSeconds = parseTimestamp(clipStart);
+    const endSeconds = parseTimestamp(clipEnd);
+
+    if (startSeconds === null || endSeconds === null) {
+      setClipError("Isi waktu mulai dan selesai (format mm:ss atau detik).");
+      return;
+    }
+
+    if (endSeconds <= startSeconds) {
+      setClipError("Waktu selesai harus lebih besar dari waktu mulai.");
+      return;
+    }
+
+    setClipError(null);
+    setEditSegments([
+      {
+        start_seconds: startSeconds,
+        end_seconds: endSeconds,
+        crop_cx: 0.5,
+        crop_cy: 0.5,
+      },
+    ]);
+    setActiveSegment(0);
+    setEditStage("crop");
+  };
+
+  const handleAddSegmentAtPlayhead = () => {
+    const video = videoRef.current;
+
+    if (!video || editSegments.length === 0) {
+      return;
+    }
+
+    const playhead = video.currentTime;
+    const index = Math.min(activeSegment, editSegments.length - 1);
+    const current = editSegments[index];
+
+    if (
+      playhead <= current.start_seconds + 0.5 ||
+      playhead >= current.end_seconds - 0.5
+    ) {
+      setClipError(
+        "Geser playhead ke dalam segmen aktif untuk menambah batas."
+      );
+      return;
+    }
+
+    const first: EditSegment = {
+      start_seconds: current.start_seconds,
+      end_seconds: playhead,
+      crop_cx: current.crop_cx,
+      crop_cy: current.crop_cy,
+    };
+    const second: EditSegment = {
+      start_seconds: playhead,
+      end_seconds: current.end_seconds,
+      crop_cx: current.crop_cx,
+      crop_cy: current.crop_cy,
+    };
+
+    const next = [...editSegments];
+
+    next.splice(index, 1, first, second);
+    setEditSegments(next);
+    setActiveSegment(index);
+    setClipError(null);
+  };
+
+  const handleDeleteSegment = (index: number) => {
+    if (editSegments.length <= 1) {
+      return;
+    }
+
+    const next = editSegments.filter((_, i) => i !== index);
+
+    setEditSegments(next);
+    setActiveSegment((current) =>
+      current >= next.length ? next.length - 1 : current
+    );
+  };
+
+  const handleUpdateSegmentCrop = (index: number, x: number, y: number) => {
+    setEditSegments((current) =>
+      current.map((segment, i) =>
+        i === index ? { ...segment, crop_cx: x, crop_cy: y } : segment
+      )
+    );
+  };
+
   const handleStartClips = async () => {
     if (
       !downloadJob ||
@@ -478,23 +608,30 @@ export default function Home() {
       const payload: ClipRequest = {
         job_id: downloadJob.job_id,
         mode: clipMode,
+        tracking: clipTracking,
       };
 
-      if (clipMode === "manual") {
-        const startSeconds = Number(clipStart);
-        const endSeconds = Number(clipEnd);
+      if (clipMode === "edit") {
+        if (editSegments.length === 0) {
+          throw new Error("Tambahkan minimal satu segmen.");
+        }
 
-        if (
-          !clipStart.trim() ||
-          !clipEnd.trim() ||
-          !Number.isFinite(startSeconds) ||
-          !Number.isFinite(endSeconds)
-        ) {
-          throw new Error("Isi waktu mulai dan selesai dalam detik.");
+        payload.segments = editSegments;
+      } else if (clipMode === "manual" || clipMode === "framing") {
+        const startSeconds = parseTimestamp(clipStart);
+        const endSeconds = parseTimestamp(clipEnd);
+
+        if (startSeconds === null || endSeconds === null) {
+          throw new Error("Isi waktu mulai dan selesai (format mm:ss atau detik).");
         }
 
         payload.start_seconds = startSeconds;
         payload.end_seconds = endSeconds;
+
+        if (clipMode === "framing") {
+          payload.crop_cx = clipCrop.x;
+          payload.crop_cy = clipCrop.y;
+        }
       } else {
         const splitSeconds = Number(clipSplit);
 
@@ -998,30 +1135,61 @@ export default function Home() {
                 >
                   Auto Split
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setClipMode("framing")}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    clipMode === "framing"
+                      ? "bg-violet-600 text-white"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Geser Crop
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClipMode("edit");
+                    setEditStage("range");
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    clipMode === "edit"
+                      ? "bg-violet-600 text-white"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Edit Multi-Segmen
+                </button>
               </div>
 
-              {clipMode === "manual" ? (
+              {(clipMode === "manual" ||
+                clipMode === "framing" ||
+                (clipMode === "edit" && editStage === "range")) && (
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
                   <label className="text-xs text-zinc-400">
-                    Mulai (detik)
+                    Mulai (mm:ss)
                     <input
                       value={clipStart}
                       onChange={(event) => setClipStart(event.target.value)}
-                      inputMode="decimal"
+                      placeholder="7:29"
+                      inputMode="text"
                       className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500"
                     />
                   </label>
                   <label className="text-xs text-zinc-400">
-                    Selesai (detik)
+                    Selesai (mm:ss)
                     <input
                       value={clipEnd}
                       onChange={(event) => setClipEnd(event.target.value)}
-                      inputMode="decimal"
+                      placeholder="20:34"
+                      inputMode="text"
                       className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500"
                     />
                   </label>
                 </div>
-              ) : (
+              )}
+
+              {clipMode === "auto" && (
                 <div className="mt-4">
                   <label className="text-xs text-zinc-400">
                     Durasi split (detik)
@@ -1038,23 +1206,256 @@ export default function Home() {
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleStartClips}
-                disabled={isStartingClips}
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
-              >
-                {isStartingClips ? (
-                  <Loader2 size={17} className="animate-spin" />
-                ) : (
+              {clipMode === "edit" && editStage === "range" && (
+                <button
+                  type="button"
+                  onClick={handleStartEditStage}
+                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold hover:bg-violet-500 sm:w-auto"
+                >
                   <Scissors size={17} />
-                )}
-                {isStartingClips
-                  ? "Memproses..."
-                  : clipMode === "manual"
-                    ? "Potong Klip"
-                    : "Split Otomatis"}
-              </button>
+                  Proses &amp; Atur Crop
+                </button>
+              )}
+
+              {clipMode === "edit" && editStage === "crop" && (
+                <div className="mt-4 space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditStage("range")}
+                      className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/5"
+                    >
+                      Kembali
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddSegmentAtPlayhead}
+                      className="rounded-lg border border-violet-500/40 bg-violet-600/20 px-3 py-1.5 text-xs text-violet-200 hover:bg-violet-600/30"
+                    >
+                      Tambah Segmen di Playhead
+                    </button>
+                    <span className="text-xs text-zinc-500">
+                      {editSegments.length} segmen
+                    </span>
+                  </div>
+
+                  <div
+                    className="relative w-full overflow-hidden rounded-xl border border-white/10 bg-black/40"
+                    style={{ aspectRatio: "16 / 9" }}
+                  >
+                    <video
+                      ref={videoRef}
+                      src={getDownloadFileUrl(downloadJob.job_id)}
+                      className="h-full w-full object-contain"
+                      controls
+                      playsInline
+                      onLoadedMetadata={() => {
+                        const video = videoRef.current;
+
+                        if (video && editSegments[0]) {
+                          video.currentTime = editSegments[0].start_seconds;
+                        }
+                      }}
+                    />
+                    {editSegments[activeSegment] && (
+                      <div
+                        onPointerDown={(event) => {
+                          event.currentTarget.setPointerCapture(
+                            event.pointerId
+                          );
+                        }}
+                        onPointerMove={(event) => {
+                          if (
+                            event.buttons !== 1 ||
+                            !event.currentTarget.hasPointerCapture(
+                              event.pointerId
+                            )
+                          ) {
+                            return;
+                          }
+
+                          const parent = event.currentTarget.parentElement;
+
+                          if (!parent) {
+                            return;
+                          }
+
+                          const rect = parent.getBoundingClientRect();
+                          const x = (event.clientX - rect.left) / rect.width;
+                          const y = (event.clientY - rect.top) / rect.height;
+
+                          handleUpdateSegmentCrop(
+                            activeSegment,
+                            Math.min(1, Math.max(0, x)),
+                            Math.min(1, Math.max(0, y))
+                          );
+                        }}
+                        className="absolute top-0 h-full cursor-move touch-none rounded-lg border-2 border-violet-500 bg-violet-500/10"
+                        style={{
+                          aspectRatio: "9 / 16",
+                          left: `${
+                            editSegments[activeSegment].crop_cx * 100
+                          }%`,
+                          transform: "translateX(-50%)",
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    {editSegments.map((segment, index) => (
+                      <div
+                        key={`${segment.start_seconds}-${index}`}
+                        className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                          index === activeSegment
+                            ? "border-violet-500/50 bg-violet-600/10"
+                            : "border-white/10 bg-white/[0.02]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setActiveSegment(index)}
+                          className="min-w-0 text-left"
+                        >
+                          <p className="text-sm font-medium">
+                            Segmen {index + 1}:{" "}
+                            {formatDuration(segment.start_seconds)} -{" "}
+                            {formatDuration(segment.end_seconds)}
+                          </p>
+                          <p className="mt-0.5 text-xs text-zinc-500">
+                            Crop X {Math.round(segment.crop_cx * 100)}% · Y{" "}
+                            {Math.round(segment.crop_cy * 100)}%
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSegment(index)}
+                          disabled={editSegments.length <= 1}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/5 disabled:opacity-40"
+                        >
+                          <Trash2 size={14} />
+                          Hapus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleStartClips}
+                    disabled={isStartingClips}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
+                  >
+                    {isStartingClips ? (
+                      <Loader2 size={17} className="animate-spin" />
+                    ) : (
+                      <Scissors size={17} />
+                    )}
+                    {isStartingClips ? "Memproses..." : "Render Klip 9:16"}
+                  </button>
+                </div>
+              )}
+
+              {clipMode === "framing" && (
+                <div className="mt-4">
+                  <p className="text-xs text-zinc-400">
+                    Geser bingkai 9:16 di atas video untuk memilih area crop.
+                  </p>
+                  <div
+                    className="relative mt-2 w-full overflow-hidden rounded-xl border border-white/10 bg-black/40"
+                    style={{ aspectRatio: "16 / 9" }}
+                  >
+                    <video
+                      src={getDownloadFileUrl(downloadJob.job_id)}
+                      className="h-full w-full object-contain"
+                      controls
+                      playsInline
+                    />
+                    <div
+                      onPointerDown={(event) => {
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      }}
+                      onPointerMove={(event) => {
+                        if (
+                          event.buttons !== 1 ||
+                          !event.currentTarget.hasPointerCapture(
+                            event.pointerId
+                          )
+                        ) {
+                          return;
+                        }
+
+                        const parent = event.currentTarget.parentElement;
+
+                        if (!parent) {
+                          return;
+                        }
+
+                        const rect = parent.getBoundingClientRect();
+                        const x = (event.clientX - rect.left) / rect.width;
+                        const y = (event.clientY - rect.top) / rect.height;
+
+                        setClipCrop({
+                          x: Math.min(1, Math.max(0, x)),
+                          y: Math.min(1, Math.max(0, y)),
+                        });
+                      }}
+                      className="absolute top-0 h-full cursor-move touch-none rounded-lg border-2 border-violet-500 bg-violet-500/10"
+                      style={{
+                        aspectRatio: "9 / 16",
+                        left: `${clipCrop.x * 100}%`,
+                        transform: "translateX(-50%)",
+                      }}
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Posisi crop: X {Math.round(clipCrop.x * 100)}% · Y{" "}
+                    {Math.round(clipCrop.y * 100)}%
+                  </p>
+                </div>
+              )}
+
+              {(clipMode === "manual" || clipMode === "auto") && (
+                <label className="mt-4 flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3">
+                  <input
+                    type="checkbox"
+                    checked={clipTracking}
+                    onChange={(event) => setClipTracking(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-violet-600"
+                  />
+                  <span className="text-sm">
+                    <span className="font-medium text-zinc-200">
+                      AI Speaker Tracking (9:16)
+                    </span>
+                    <span className="mt-0.5 block text-xs text-zinc-500">
+                      Kamera otomatis mengikuti pembicara aktif. Jika gagal,
+                      crop tengah aman tetap dipakai.
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              {(clipMode === "manual" ||
+                clipMode === "auto" ||
+                clipMode === "framing") && (
+                <button
+                  type="button"
+                  onClick={handleStartClips}
+                  disabled={isStartingClips}
+                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
+                >
+                  {isStartingClips ? (
+                    <Loader2 size={17} className="animate-spin" />
+                  ) : (
+                    <Scissors size={17} />
+                  )}
+                  {isStartingClips
+                    ? "Memproses..."
+                    : clipMode === "auto"
+                      ? "Split Otomatis"
+                      : "Potong Klip"}
+                </button>
+              )}
 
               {clipJobs.length > 0 && (
                 <div className="mt-5 space-y-3">

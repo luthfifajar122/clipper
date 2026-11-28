@@ -54,7 +54,14 @@ export type ClipStatus =
   | "cancelled"
   | "expired";
 
-export type ClipMode = "manual" | "auto";
+export type ClipMode = "manual" | "auto" | "edit" | "framing";
+
+export type EditSegment = {
+  start_seconds: number;
+  end_seconds: number;
+  crop_cx: number;
+  crop_cy: number;
+};
 
 export type ClipJob = {
   clip_id: string;
@@ -65,6 +72,11 @@ export type ClipJob = {
   start_seconds: number;
   end_seconds: number;
   filename: string | null;
+  tracking: boolean;
+  tracking_fallback: boolean;
+  crop_cx: number | null;
+  crop_cy: number | null;
+  segments: EditSegment[] | null;
   error: string | null;
   error_code: string | null;
   created_at: string;
@@ -77,6 +89,10 @@ export type ClipRequest = {
   start_seconds?: number;
   end_seconds?: number;
   split_seconds?: number;
+  tracking?: boolean;
+  crop_cx?: number;
+  crop_cy?: number;
+  segments?: EditSegment[];
 };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL;

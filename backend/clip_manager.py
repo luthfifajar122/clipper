@@ -12,7 +12,15 @@ from pathlib import Path
 from typing import Any
 
 from config import settings
-from schemas import ClipRequest
+from schemas import ClipRequest, EditSegment
+from tracking import analyze as analyze_speaker_tracking
+from tracking.crop_plan import (
+    CropKeyframe,
+    CropPlan,
+    build_video_filter,
+    compute_layout,
+    to_sendcmd,
+)
 from validation import is_path_within, sanitize_filename
 
 
@@ -76,6 +84,11 @@ class ClipJob:
     progress: float | None = 0.0
     filename: str | None = None
     file_path: Path | None = None
+    tracking: bool = False
+    tracking_fallback: bool = False
+    crop_cx: float | None = None
+    crop_cy: float | None = None
+    segments: list[EditSegment] | None = None
     error: str | None = None
     error_code: str | None = None
     created_at: datetime = field(
@@ -133,6 +146,34 @@ class ClipManager:
 
         segments = self._plan_segments(request, duration)
 
+        if request.tracking is None:
+            tracking_enabled = settings.speaker_tracking_enabled
+        else:
+            tracking_enabled = bool(request.tracking)
+
+        crop_cx = request.crop_cx
+        crop_cy = request.crop_cy
+
+        edit_segments: list[EditSegment] | None = None
+
+        if request.mode == "edit":
+            edit_segments = self._validate_edit_segments(request, duration)
+            tracking_enabled = False
+
+        if request.mode == "framing":
+            crop_cx = 0.5 if crop_cx is None else crop_cx
+            crop_cy = 0.5 if crop_cy is None else crop_cy
+
+            if not math.isfinite(crop_cx) or not (0.0 <= crop_cx <= 1.0):
+                raise ClipValidationError(
+                    "Posisi crop horizontal tidak valid (0..1)."
+                )
+
+            if not math.isfinite(crop_cy) or not (0.0 <= crop_cy <= 1.0):
+                raise ClipValidationError(
+                    "Posisi crop vertikal tidak valid (0..1)."
+                )
+
         jobs: list[ClipJob] = []
 
         for start_seconds, end_seconds in segments:
@@ -145,6 +186,10 @@ class ClipManager:
                 source_title=title,
                 source_video_id=video_id,
                 source_file_path=file_path,
+                tracking=tracking_enabled,
+                crop_cx=crop_cx,
+                crop_cy=crop_cy,
+                segments=edit_segments,
             )
             self._jobs[job.clip_id] = job
             jobs.append(job)
@@ -286,7 +331,10 @@ class ClipManager:
         request: ClipRequest,
         duration: float,
     ) -> list[tuple[float, float]]:
-        if request.mode == "manual":
+        if request.mode == "edit":
+            return [self._edit_overall_range(request, duration)]
+
+        if request.mode in ("manual", "framing"):
             start_seconds = request.start_seconds
             end_seconds = request.end_seconds
 
@@ -353,6 +401,97 @@ class ClipManager:
 
         return segments
 
+    def _validate_edit_segments(
+        self,
+        request: ClipRequest,
+        duration: float,
+    ) -> list[EditSegment]:
+        raw_segments = request.segments
+
+        if not raw_segments:
+            raise ClipValidationError(
+                "Segmen edit wajib diisi minimal satu."
+            )
+
+        if len(raw_segments) > settings.max_edit_segments:
+            raise ClipValidationError(
+                "Jumlah segmen melebihi batas "
+                f"{settings.max_edit_segments}."
+            )
+
+        validated: list[EditSegment] = []
+        previous_end = -1.0
+
+        for segment in raw_segments:
+            start_seconds = segment.start_seconds
+            end_seconds = segment.end_seconds
+            crop_cx = segment.crop_cx
+            crop_cy = segment.crop_cy
+
+            if not math.isfinite(start_seconds) or not math.isfinite(
+                end_seconds
+            ):
+                raise ClipValidationError("Waktu segmen tidak valid.")
+
+            if start_seconds < 0:
+                raise ClipValidationError(
+                    "Waktu mulai segmen tidak boleh kurang dari 0."
+                )
+
+            if end_seconds <= start_seconds:
+                raise ClipValidationError(
+                    "Waktu selesai segmen harus lebih besar dari mulai."
+                )
+
+            if end_seconds > duration + 0.5:
+                raise ClipValidationError(
+                    "Waktu segmen melebihi durasi video."
+                )
+
+            if start_seconds < previous_end - 1e-6:
+                raise ClipValidationError(
+                    "Segmen tidak boleh tumpang tindih."
+                )
+
+            if end_seconds - start_seconds < settings.min_clip_seconds:
+                raise ClipValidationError(
+                    "Durasi segmen minimal "
+                    f"{settings.min_clip_seconds} detik."
+                )
+
+            if not math.isfinite(crop_cx) or not (0.0 <= crop_cx <= 1.0):
+                raise ClipValidationError(
+                    "Posisi crop horizontal tidak valid (0..1)."
+                )
+
+            if not math.isfinite(crop_cy) or not (0.0 <= crop_cy <= 1.0):
+                raise ClipValidationError(
+                    "Posisi crop vertikal tidak valid (0..1)."
+                )
+
+            validated.append(
+                EditSegment(
+                    start_seconds=start_seconds,
+                    end_seconds=min(end_seconds, duration),
+                    crop_cx=crop_cx,
+                    crop_cy=crop_cy,
+                )
+            )
+            previous_end = end_seconds
+
+        return validated
+
+    def _edit_overall_range(
+        self,
+        request: ClipRequest,
+        duration: float,
+    ) -> tuple[float, float]:
+        validated = self._validate_edit_segments(request, duration)
+        overall_start = validated[0].start_seconds
+        overall_end = max(segment.end_seconds for segment in validated)
+
+        return overall_start, overall_end
+
     def _run_clip(self, clip_id: str) -> None:
         with self._lock:
             job = self._jobs.get(clip_id)
@@ -370,7 +509,12 @@ class ClipManager:
             output_path = clip_dir / "clip.mp4"
 
             self._update(job, status="processing", progress=0.0)
-            self._run_ffmpeg(job, output_path)
+
+            if job.mode == "edit":
+                self._run_ffmpeg_edit(job, output_path)
+            else:
+                video_filter = self._prepare_video_filter(job, clip_dir)
+                self._run_ffmpeg(job, output_path, video_filter)
 
             if not output_path.exists() or not output_path.is_file():
                 raise ClipProcessingError(
@@ -440,7 +584,127 @@ class ClipManager:
 
             self._remove_clip_dir(clip_id)
 
-    def _run_ffmpeg(self, job: ClipJob, output_path: Path) -> None:
+    def _prepare_video_filter(self, job: ClipJob, clip_dir: Path) -> str:
+        if job.mode == "framing" and job.source_file_path:
+            return self._prepare_framing_filter(job, clip_dir)
+
+        if not job.tracking or not job.source_file_path:
+            return CLIP_VIDEO_FILTER
+
+        if job.cancel_event.is_set():
+            raise ClipCancelled()
+
+        try:
+            plan = analyze_speaker_tracking(
+                job.source_file_path,
+                job.start_seconds,
+                job.end_seconds,
+                settings.tracking_sample_fps,
+            )
+        except Exception:
+            logger.exception("Analisis speaker tracking %s gagal.", job.clip_id)
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        if job.cancel_event.is_set():
+            raise ClipCancelled()
+
+        if plan.is_empty or not plan.tracking:
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        try:
+            sendcmd_path = clip_dir / "crop_sendcmd.txt"
+            to_sendcmd(plan, sendcmd_path)
+            filter_chain = build_video_filter(plan, sendcmd_path)
+        except Exception:
+            logger.exception(
+                "Gagal menyiapkan crop dinamis %s.", job.clip_id
+            )
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        self._update(job, tracking_fallback=plan.fallback)
+        return filter_chain
+
+    def _prepare_framing_filter(self, job: ClipJob, clip_dir: Path) -> str:
+        source_path = job.source_file_path
+
+        try:
+            source_width, source_height = self._probe_dimensions(source_path)
+        except Exception:
+            logger.exception(
+                "Gagal membaca dimensi sumber untuk framing %s.", job.clip_id
+            )
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        if source_width <= 0 or source_height <= 0:
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        cx = 0.5 if job.crop_cx is None else job.crop_cx
+        cy = 0.5 if job.crop_cy is None else job.crop_cy
+        plan = CropPlan(
+            source_width=source_width,
+            source_height=source_height,
+            keyframes=[
+                CropKeyframe(
+                    time=0.0,
+                    cx=cx * source_width,
+                    cy=cy * source_height,
+                )
+            ],
+            tracking=False,
+            fallback=False,
+        )
+
+        try:
+            sendcmd_path = clip_dir / "crop_sendcmd.txt"
+            to_sendcmd(plan, sendcmd_path)
+            filter_chain = build_video_filter(plan, sendcmd_path)
+        except Exception:
+            logger.exception(
+                "Gagal menyiapkan crop framing %s.", job.clip_id
+            )
+            self._update(job, tracking_fallback=True)
+            return CLIP_VIDEO_FILTER
+
+        self._update(job, tracking_fallback=False)
+        return filter_chain
+
+    @staticmethod
+    def _probe_dimensions(source_path: Path) -> tuple[int, int]:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+                str(source_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+
+        raw = result.stdout.strip().splitlines()[0]
+        width_str, height_str = raw.split("x")[:2]
+
+        return int(width_str), int(height_str)
+
+    def _run_ffmpeg(
+        self,
+        job: ClipJob,
+        output_path: Path,
+        video_filter: str = CLIP_VIDEO_FILTER,
+    ) -> None:
         source_path = job.source_file_path
 
         if (
@@ -467,7 +731,7 @@ class ClipManager:
             "-t",
             f"{duration:.3f}",
             "-vf",
-            CLIP_VIDEO_FILTER,
+            video_filter,
             "-pix_fmt",
             "yuv420p",
             "-c:v",
@@ -488,6 +752,143 @@ class ClipManager:
             str(output_path),
         ]
 
+        self._execute_ffmpeg(job, command, duration)
+
+    def _run_ffmpeg_edit(self, job: ClipJob, output_path: Path) -> None:
+        source_path = job.source_file_path
+
+        if (
+            not source_path
+            or not source_path.exists()
+            or not source_path.is_file()
+        ):
+            raise ClipProcessingError(
+                "File video sumber tidak ditemukan.",
+                "source_missing",
+            )
+
+        segments = job.segments
+
+        if not segments:
+            raise ClipProcessingError(
+                "Segmen edit tidak tersedia.",
+                "edit_segments_missing",
+            )
+
+        try:
+            source_width, source_height = self._probe_dimensions(source_path)
+        except Exception:
+            logger.exception(
+                "Gagal membaca dimensi sumber untuk edit %s.", job.clip_id
+            )
+            self._update(job, tracking_fallback=True)
+            source_width, source_height = 0, 0
+
+        new_width, new_height, max_x, max_y = compute_layout(
+            source_width or CLIP_WIDTH,
+            source_height or CLIP_HEIGHT,
+        )
+
+        command: list[str] = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+        ]
+
+        for segment in segments:
+            segment_duration = max(0.1, segment.end_seconds - segment.start_seconds)
+            command += [
+                "-ss",
+                f"{segment.start_seconds:.3f}",
+                "-t",
+                f"{segment_duration:.3f}",
+                "-i",
+                str(source_path),
+            ]
+
+        parts: list[str] = []
+        for index, segment in enumerate(segments):
+            offset_x, offset_y = self._segment_crop_offset(
+                segment, source_width, source_height, new_width, new_height,
+                max_x, max_y,
+            )
+            parts.append(
+                f"[{index}:v]scale={new_width}:{new_height},"
+                f"crop={CLIP_WIDTH}:{CLIP_HEIGHT}:{offset_x}:{offset_y},"
+                f"setsar=1[v{index}]"
+            )
+            parts.append(f"[{index}:a]anull[a{index}]")
+
+        concat_inputs = "".join(
+            f"[v{index}][a{index}]" for index in range(len(segments))
+        )
+        parts.append(
+            f"{concat_inputs}concat=n={len(segments)}:v=1:a=1[v][a]"
+        )
+
+        command += [
+            "-filter_complex",
+            ";".join(parts),
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            str(output_path),
+        ]
+
+        total_duration = sum(
+            max(0.1, segment.end_seconds - segment.start_seconds)
+            for segment in segments
+        )
+        self._execute_ffmpeg(job, command, total_duration)
+
+    @staticmethod
+    def _segment_crop_offset(
+        segment: EditSegment,
+        source_width: int,
+        source_height: int,
+        new_width: int,
+        new_height: int,
+        max_x: int,
+        max_y: int,
+    ) -> tuple[int, int]:
+        if source_width <= 0 or source_height <= 0:
+            return 0, 0
+
+        scale = new_width / source_width
+        scaled_cx = segment.crop_cx * source_width * scale
+        scaled_cy = segment.crop_cy * source_height * scale
+
+        offset_x = max(0, min(max_x, int(round(scaled_cx - CLIP_WIDTH / 2))))
+        offset_y = max(0, min(max_y, int(round(scaled_cy - CLIP_HEIGHT / 2))))
+
+        return offset_x, offset_y
+
+    def _execute_ffmpeg(
+        self,
+        job: ClipJob,
+        command: list[str],
+        duration: float,
+    ) -> None:
         try:
             process = subprocess.Popen(
                 command,
@@ -586,6 +987,16 @@ class ClipManager:
             "start_seconds": job.start_seconds,
             "end_seconds": job.end_seconds,
             "filename": job.filename,
+            "tracking": job.tracking,
+            "tracking_fallback": job.tracking_fallback,
+            "crop_cx": job.crop_cx,
+            "crop_cy": job.crop_cy,
+            "segments": [
+                segment.model_dump(mode="json")
+                for segment in job.segments
+            ]
+            if job.segments
+            else None,
             "error": job.error,
             "error_code": job.error_code,
             "created_at": job.created_at,

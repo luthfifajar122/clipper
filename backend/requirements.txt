@@ -5,12 +5,17 @@ click==8.5.1
 fastapi==0.165.0
 h11==0.16.0
 idna==3.20
+mediapipe==0.10.21
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
 opentelemetry-api==1.45.2
 pydantic==2.14.4
 pydantic_core==2.50.5
 python-multipart==0.0.34
+setuptools==75.8.0
 starlette==1.10.0
 typing-inspection==0.4.5
 typing-extensions==4.16.0
 uvicorn==0.54.0
+webrtcvad==2.0.10
 yt-dlp==2026.11.23

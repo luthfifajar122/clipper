@@ -48,7 +48,14 @@ ClipStatus = Literal[
     "expired",
 ]
 
-ClipMode = Literal["manual", "auto"]
+ClipMode = Literal["manual", "auto", "edit", "framing"]
+
+
+class EditSegment(BaseModel):
+    start_seconds: float
+    end_seconds: float
+    crop_cx: float = 0.5
+    crop_cy: float = 0.5
 
 
 class ClipRequest(BaseModel):
@@ -57,6 +64,10 @@ class ClipRequest(BaseModel):
     start_seconds: float | None = None
     end_seconds: float | None = None
     split_seconds: float | None = None
+    tracking: bool | None = None
+    crop_cx: float | None = None
+    crop_cy: float | None = None
+    segments: list[EditSegment] | None = None
 
 
 class ClipResponse(BaseModel):
@@ -70,5 +81,10 @@ class ClipResponse(BaseModel):
     filename: str | None = None
     error: str | None = None
     error_code: str | None = None
+    tracking: bool = False
+    tracking_fallback: bool = False
+    crop_cx: float | None = None
+    crop_cy: float | None = None
+    segments: list[EditSegment] | None = None
     created_at: datetime
     updated_at: datetime

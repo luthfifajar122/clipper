@@ -19,6 +19,29 @@ def _int_env(name: str, default: int, minimum: int = 1) -> int:
     return max(minimum, value)
 
 
+def _float_env(name: str, default: float, minimum: float = 0.0) -> float:
+    raw_value = os.getenv(name)
+
+    if raw_value is None:
+        return default
+
+    try:
+        value = float(raw_value)
+    except ValueError:
+        return default
+
+    return max(minimum, value)
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw_value = os.getenv(name)
+
+    if raw_value is None:
+        return default
+
+    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 class Settings:
     def __init__(self) -> None:
         self.storage_dir = Path(
@@ -50,6 +73,28 @@ class Settings:
         self.clip_timeout_seconds = _int_env(
             "CLIP_TIMEOUT_SECONDS", 600, minimum=30
         )
+        self.speaker_tracking_enabled = _bool_env(
+            "SPEAKER_TRACKING_ENABLED", False
+        )
+        self.tracking_sample_fps = _float_env(
+            "TRACKING_SAMPLE_FPS", 5.0, minimum=0.5
+        )
+        self.tracking_dwell_seconds = _float_env(
+            "TRACKING_DWELL_SECONDS", 0.6, minimum=0.0
+        )
+        self.tracking_smoothing = _float_env(
+            "TRACKING_SMOOTHING", 0.25, minimum=0.0
+        )
+        self.tracking_max_speed = _float_env(
+            "TRACKING_MAX_SPEED", 900.0, minimum=1.0
+        )
+        self.tracking_duo_distance_ratio = _float_env(
+            "TRACKING_DUO_DISTANCE_RATIO", 0.55, minimum=0.0
+        )
+        self.tracking_min_activity = _float_env(
+            "TRACKING_MIN_ACTIVITY", 0.08, minimum=0.0
+        )
+        self.max_edit_segments = _int_env("MAX_EDIT_SEGMENTS", 20)
 
 
 settings = Settings()

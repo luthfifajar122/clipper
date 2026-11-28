@@ -121,6 +121,63 @@ Clip retention uses the same `DOWNLOAD_RETENTION_HOURS` setting as downloads. Co
 
 Auto Clipping requires `ffmpeg`. It re-encodes clips with H.264/AAC for accurate cut points. No AI Highlight or Auto Subtitle features are implemented in this stage.
 
+## AI Speaker Tracking (Stage 4)
+
+Speaker tracking renders vertical 9:16 clips that automatically follow the
+person who is speaking. It is designed for multi-person podcasts and runs on
+CPU-only VPS instances.
+
+### How it works
+
+1. **Face + body detection** — MediaPipe Face Mesh samples the clip at a low
+   frame rate (default 5 fps) to locate faces and measure mouth openness.
+2. **Active speaker detection** — a WebRTC VAD extracts speech segments from the
+   audio; the face whose mouth movement best correlates with speech is selected.
+   Face detection alone is never treated as proof of who is speaking.
+3. **Virtual camera** — the crop window follows the active speaker with
+   exponential smoothing and a speed clamp so motion stays smooth. When two
+   people fit inside the 9:16 window and both are active, the frame centers
+   between them.
+4. **Fallback** — if AI detection fails or is unavailable, the clip falls back
+   to the safe static center crop. The response reports this via
+   `tracking_fallback`.
+
+Output is always 1080x1920 (9:16) H.264/AAC with audio/video kept in sync.
+
+### Enabling
+
+Tracking is **opt-in**. The dashboard shows an `AI Speaker Tracking (9:16)`
+toggle in the Auto Clipping panel. The request field is `tracking`
+(`true`/`false`); when omitted, the server default applies.
+
+### Endpoints
+
+The existing `POST /clips` and `GET /clips/{clip_id}` contracts are unchanged
+except for two new response fields: `tracking` and `tracking_fallback`.
+
+### Tracking limits
+
+| Variable | Default | Description |
+|---|---:|---|
+| `SPEAKER_TRACKING_ENABLED` | `false` | Server default when the request omits `tracking`. |
+| `TRACKING_SAMPLE_FPS` | `5` | Analysis sampling rate (lower is faster). |
+| `TRACKING_DWELL_SECONDS` | `0.6` | Minimum time before switching speaker. |
+| `TRACKING_SMOOTHING` | `0.25` | Crop movement smoothing (0-1). |
+| `TRACKING_MAX_SPEED` | `900` | Max crop pan speed in px/s. |
+| `TRACKING_DUO_DISTANCE_RATIO` | `0.55` | Max face distance (× width) for duo framing. |
+| `TRACKING_MIN_ACTIVITY` | `0.08` | Minimum mouth activity to pick a speaker. |
+
+### Dependencies
+
+Tracking adds `mediapipe`, `opencv-python-headless`, `numpy`, and `webrtcvad`
+(see `backend/requirements.txt`). The backend image is based on
+`python:3.12-slim` because MediaPipe does not yet ship wheels for Python 3.13.
+Run and test the backend through Docker:
+
+```bash
+docker compose up --build backend
+```
+
 ### Tests
 
 Run the backend unit tests from the `backend` directory:
