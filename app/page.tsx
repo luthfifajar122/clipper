@@ -41,6 +41,13 @@ import {
   type VideoInfo,
 } from "@/lib/api";
 
+type EditRow = {
+  start: string;
+  end: string;
+  x: string;
+  y: string;
+};
+
 const ACTIVE_DOWNLOAD_STATUSES: DownloadStatus[] = [
   "queued",
   "validating",
@@ -68,6 +75,14 @@ const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
   failed: "Gagal",
   cancelled: "Dibatalkan",
   expired: "Kedaluwarsa",
+};
+
+const CLIP_PHASE_LABELS: Record<ClipJob["phase"], string> = {
+  queued: "Mengantre",
+  rendering: "Merender",
+  transcribing: "Membuat subtitle (transkripsi)…",
+  burning: "Menanam subtitle…",
+  done: "Selesai",
 };
 
 function isDownloadActive(job: DownloadJob | null) {
@@ -216,9 +231,11 @@ export default function Home() {
   const [clipEnd, setClipEnd] = useState("");
   const [clipSplit, setClipSplit] = useState("30");
   const [clipTracking, setClipTracking] = useState(false);
+  const [clipSubtitles, setClipSubtitles] = useState(false);
+  const [clipSubtitleLang, setClipSubtitleLang] = useState("auto");
   const [clipCrop, setClipCrop] = useState({ x: 0.5, y: 0.5 });
   const [editStage, setEditStage] = useState<"range" | "crop">("range");
-  const [editSegments, setEditSegments] = useState<EditSegment[]>([]);
+  const [editRows, setEditRows] = useState<EditRow[]>([]);
   const [activeSegment, setActiveSegment] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isStartingClips, setIsStartingClips] = useState(false);
@@ -517,79 +534,128 @@ export default function Home() {
     }
 
     setClipError(null);
-    setEditSegments([
-      {
-        start_seconds: startSeconds,
-        end_seconds: endSeconds,
-        crop_cx: 0.5,
-        crop_cy: 0.5,
-      },
+    setEditRows([
+      { start: clipStart.trim(), end: clipEnd.trim(), x: "50", y: "50" },
     ]);
     setActiveSegment(0);
     setEditStage("crop");
   };
 
-  const handleAddSegmentAtPlayhead = () => {
-    const video = videoRef.current;
+  const handleAddRow = () => {
+    setEditRows((current) => {
+      if (current.length === 0) {
+        return current;
+      }
 
-    if (!video || editSegments.length === 0) {
-      return;
-    }
+      const last = current[current.length - 1];
 
-    const playhead = video.currentTime;
-    const index = Math.min(activeSegment, editSegments.length - 1);
-    const current = editSegments[index];
-
-    if (
-      playhead <= current.start_seconds + 0.5 ||
-      playhead >= current.end_seconds - 0.5
-    ) {
-      setClipError(
-        "Geser playhead ke dalam segmen aktif untuk menambah batas."
-      );
-      return;
-    }
-
-    const first: EditSegment = {
-      start_seconds: current.start_seconds,
-      end_seconds: playhead,
-      crop_cx: current.crop_cx,
-      crop_cy: current.crop_cy,
-    };
-    const second: EditSegment = {
-      start_seconds: playhead,
-      end_seconds: current.end_seconds,
-      crop_cx: current.crop_cx,
-      crop_cy: current.crop_cy,
-    };
-
-    const next = [...editSegments];
-
-    next.splice(index, 1, first, second);
-    setEditSegments(next);
-    setActiveSegment(index);
+      return [
+        ...current,
+        { start: last.end, end: clipEnd.trim(), x: "50", y: "50" },
+      ];
+    });
+    setActiveSegment((current) => current + 1);
     setClipError(null);
   };
 
-  const handleDeleteSegment = (index: number) => {
-    if (editSegments.length <= 1) {
+  const handleDeleteRow = (index: number) => {
+    if (editRows.length <= 1) {
       return;
     }
 
-    const next = editSegments.filter((_, i) => i !== index);
-
-    setEditSegments(next);
+    setEditRows((current) => current.filter((_, i) => i !== index));
     setActiveSegment((current) =>
-      current >= next.length ? next.length - 1 : current
+      current >= editRows.length - 1 ? editRows.length - 2 : current
     );
   };
 
-  const handleUpdateSegmentCrop = (index: number, x: number, y: number) => {
-    setEditSegments((current) =>
-      current.map((segment, i) =>
-        i === index ? { ...segment, crop_cx: x, crop_cy: y } : segment
+  const handleRowFieldChange = (
+    index: number,
+    field: keyof EditRow,
+    value: string
+  ) => {
+    setEditRows((current) =>
+      current.map((row, i) => (i === index ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const handleUpdateRowCrop = (index: number, xPercent: number, yPercent: number) => {
+    setEditRows((current) =>
+      current.map((row, i) =>
+        i === index
+          ? {
+              ...row,
+              x: String(Math.round(xPercent)),
+              y: String(Math.round(yPercent)),
+            }
+          : row
       )
     );
+  };
+
+  const buildEditSegments = (): EditSegment[] => {
+    const masterStart = parseTimestamp(clipStart);
+    const masterEnd = parseTimestamp(clipEnd);
+
+    if (masterStart === null || masterEnd === null) {
+      throw new Error("Rentang induk tidak valid.");
+    }
+
+    if (editRows.length === 0) {
+      throw new Error("Tambahkan minimal satu segmen.");
+    }
+
+    const segments: EditSegment[] = [];
+    let previousEnd = masterStart;
+
+    editRows.forEach((row, index) => {
+      const start = parseTimestamp(row.start);
+      const end = parseTimestamp(row.end);
+      const xPercent = Number(row.x);
+      const yPercent = Number(row.y);
+
+      if (start === null || end === null) {
+        throw new Error(`Segmen ${index + 1}: waktu tidak valid.`);
+      }
+
+      if (end <= start) {
+        throw new Error(
+          `Segmen ${index + 1}: selesai harus lebih besar dari mulai.`
+        );
+      }
+
+      if (Math.abs(start - previousEnd) > 0.6) {
+        throw new Error(
+          `Segmen ${index + 1}: harus menyambung dari ${formatDuration(
+            previousEnd
+          )}.`
+        );
+      }
+
+      if (!Number.isFinite(xPercent) || xPercent < 0 || xPercent > 100) {
+        throw new Error(`Segmen ${index + 1}: X harus 0-100.`);
+      }
+
+      if (!Number.isFinite(yPercent) || yPercent < 0 || yPercent > 100) {
+        throw new Error(`Segmen ${index + 1}: Y harus 0-100.`);
+      }
+
+      segments.push({
+        start_seconds: start,
+        end_seconds: end,
+        crop_cx: xPercent / 100,
+        crop_cy: yPercent / 100,
+      });
+      previousEnd = end;
+    });
+
+    if (Math.abs(previousEnd - masterEnd) > 0.6) {
+      throw new Error(
+        `Segmen terakhir harus berakhir di ${formatDuration(masterEnd)}.`
+      );
+    }
+
+    return segments;
   };
 
   const handleStartClips = async () => {
@@ -609,14 +675,12 @@ export default function Home() {
         job_id: downloadJob.job_id,
         mode: clipMode,
         tracking: clipTracking,
+        subtitles: clipSubtitles,
+        subtitle_language: clipSubtitleLang,
       };
 
       if (clipMode === "edit") {
-        if (editSegments.length === 0) {
-          throw new Error("Tambahkan minimal satu segmen.");
-        }
-
-        payload.segments = editSegments;
+        payload.segments = buildEditSegments();
       } else if (clipMode === "manual" || clipMode === "framing") {
         const startSeconds = parseTimestamp(clipStart);
         const endSeconds = parseTimestamp(clipEnd);
@@ -1229,13 +1293,13 @@ export default function Home() {
                     </button>
                     <button
                       type="button"
-                      onClick={handleAddSegmentAtPlayhead}
+                      onClick={handleAddRow}
                       className="rounded-lg border border-violet-500/40 bg-violet-600/20 px-3 py-1.5 text-xs text-violet-200 hover:bg-violet-600/30"
                     >
-                      Tambah Segmen di Playhead
+                      Tambah Baris
                     </button>
                     <span className="text-xs text-zinc-500">
-                      {editSegments.length} segmen
+                      {editRows.length} segmen
                     </span>
                   </div>
 
@@ -1249,15 +1313,8 @@ export default function Home() {
                       className="h-full w-full object-contain"
                       controls
                       playsInline
-                      onLoadedMetadata={() => {
-                        const video = videoRef.current;
-
-                        if (video && editSegments[0]) {
-                          video.currentTime = editSegments[0].start_seconds;
-                        }
-                      }}
                     />
-                    {editSegments[activeSegment] && (
+                    {editRows[activeSegment] && (
                       <div
                         onPointerDown={(event) => {
                           event.currentTarget.setPointerCapture(
@@ -1284,60 +1341,150 @@ export default function Home() {
                           const x = (event.clientX - rect.left) / rect.width;
                           const y = (event.clientY - rect.top) / rect.height;
 
-                          handleUpdateSegmentCrop(
+                          handleUpdateRowCrop(
                             activeSegment,
-                            Math.min(1, Math.max(0, x)),
-                            Math.min(1, Math.max(0, y))
+                            Math.min(100, Math.max(0, x * 100)),
+                            Math.min(100, Math.max(0, y * 100))
                           );
                         }}
                         className="absolute top-0 h-full cursor-move touch-none rounded-lg border-2 border-violet-500 bg-violet-500/10"
                         style={{
                           aspectRatio: "9 / 16",
-                          left: `${
-                            editSegments[activeSegment].crop_cx * 100
-                          }%`,
+                          left: `${editRows[activeSegment].x || "50"}%`,
                           transform: "translateX(-50%)",
                         }}
                       />
                     )}
                   </div>
+                  <p className="text-xs text-zinc-500">
+                    Geser bingkai untuk simulasi, atau isi X/Y pada tabel. Y
+                    hanya berpengaruh bila sumber lebih tinggi dari 9:16.
+                  </p>
 
                   <div className="space-y-2">
-                    {editSegments.map((segment, index) => (
+                    {editRows.map((row, index) => (
                       <div
-                        key={`${segment.start_seconds}-${index}`}
-                        className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                        key={index}
+                        onClick={() => setActiveSegment(index)}
+                        className={`grid grid-cols-2 gap-2 rounded-xl border p-3 sm:grid-cols-6 sm:items-end ${
                           index === activeSegment
                             ? "border-violet-500/50 bg-violet-600/10"
                             : "border-white/10 bg-white/[0.02]"
                         }`}
                       >
+                        <label className="text-xs text-zinc-400">
+                          Mulai
+                          <input
+                            value={row.start}
+                            onChange={(event) =>
+                              handleRowFieldChange(
+                                index,
+                                "start",
+                                event.target.value
+                              )
+                            }
+                            placeholder="44:00"
+                            inputMode="text"
+                            className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none focus:border-violet-500"
+                          />
+                        </label>
+                        <label className="text-xs text-zinc-400">
+                          Selesai
+                          <input
+                            value={row.end}
+                            onChange={(event) =>
+                              handleRowFieldChange(
+                                index,
+                                "end",
+                                event.target.value
+                              )
+                            }
+                            placeholder="45:45"
+                            inputMode="text"
+                            className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none focus:border-violet-500"
+                          />
+                        </label>
+                        <label className="text-xs text-zinc-400">
+                          X (%)
+                          <input
+                            value={row.x}
+                            onChange={(event) =>
+                              handleRowFieldChange(
+                                index,
+                                "x",
+                                event.target.value
+                              )
+                            }
+                            placeholder="45"
+                            inputMode="decimal"
+                            className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none focus:border-violet-500"
+                          />
+                        </label>
+                        <label className="text-xs text-zinc-400">
+                          Y (%)
+                          <input
+                            value={row.y}
+                            onChange={(event) =>
+                              handleRowFieldChange(
+                                index,
+                                "y",
+                                event.target.value
+                              )
+                            }
+                            placeholder="60"
+                            inputMode="decimal"
+                            className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none focus:border-violet-500"
+                          />
+                        </label>
                         <button
                           type="button"
-                          onClick={() => setActiveSegment(index)}
-                          className="min-w-0 text-left"
-                        >
-                          <p className="text-sm font-medium">
-                            Segmen {index + 1}:{" "}
-                            {formatDuration(segment.start_seconds)} -{" "}
-                            {formatDuration(segment.end_seconds)}
-                          </p>
-                          <p className="mt-0.5 text-xs text-zinc-500">
-                            Crop X {Math.round(segment.crop_cx * 100)}% · Y{" "}
-                            {Math.round(segment.crop_cy * 100)}%
-                          </p>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSegment(index)}
-                          disabled={editSegments.length <= 1}
-                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/5 disabled:opacity-40"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleDeleteRow(index);
+                          }}
+                          disabled={editRows.length <= 1}
+                          className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300 hover:bg-white/5 disabled:opacity-40 sm:col-span-1"
                         >
                           <Trash2 size={14} />
                           Hapus
                         </button>
                       </div>
                     ))}
+                  </div>
+
+                  <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <label className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={clipSubtitles}
+                        onChange={(event) =>
+                          setClipSubtitles(event.target.checked)
+                        }
+                        className="mt-0.5 h-4 w-4 accent-violet-600"
+                      />
+                      <span className="text-sm">
+                        <span className="font-medium text-zinc-200">
+                          Subtitle Otomatis (Burn-in)
+                        </span>
+                        <span className="mt-0.5 block text-xs text-zinc-500">
+                          Transkripsi audio lalu tanam subtitle ke video.
+                          Klip panjang bisa beberapa menit.
+                        </span>
+                      </span>
+                    </label>
+                    {clipSubtitles && (
+                      <select
+                        value={clipSubtitleLang}
+                        onChange={(event) =>
+                          setClipSubtitleLang(event.target.value)
+                        }
+                        className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-violet-500"
+                      >
+                        <option value="auto">Bahasa: Auto</option>
+                        <option value="id">Bahasa: Indonesia</option>
+                        <option value="en">Bahasa: Inggris</option>
+                      </select>
+                    )}
                   </div>
 
                   <button
@@ -1438,6 +1585,44 @@ export default function Home() {
               {(clipMode === "manual" ||
                 clipMode === "auto" ||
                 clipMode === "framing") && (
+                <div className="mt-3 flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <label className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      checked={clipSubtitles}
+                      onChange={(event) =>
+                        setClipSubtitles(event.target.checked)
+                      }
+                      className="mt-0.5 h-4 w-4 accent-violet-600"
+                    />
+                    <span className="text-sm">
+                      <span className="font-medium text-zinc-200">
+                        Subtitle Otomatis (Burn-in)
+                      </span>
+                      <span className="mt-0.5 block text-xs text-zinc-500">
+                        Transkripsi audio lalu tanam subtitle ke video.
+                      </span>
+                    </span>
+                  </label>
+                  {clipSubtitles && (
+                    <select
+                      value={clipSubtitleLang}
+                      onChange={(event) =>
+                        setClipSubtitleLang(event.target.value)
+                      }
+                      className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-violet-500"
+                    >
+                      <option value="auto">Bahasa: Auto</option>
+                      <option value="id">Bahasa: Indonesia</option>
+                      <option value="en">Bahasa: Inggris</option>
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {(clipMode === "manual" ||
+                clipMode === "auto" ||
+                clipMode === "framing") && (
                 <button
                   type="button"
                   onClick={handleStartClips}
@@ -1478,7 +1663,9 @@ export default function Home() {
                             {formatDuration(job.end_seconds)}
                           </p>
                           <p className="mt-1 text-xs text-zinc-500">
-                            {CLIP_STATUS_LABELS[job.status]}
+                            {isClipActive(job)
+                              ? CLIP_PHASE_LABELS[job.phase]
+                              : CLIP_STATUS_LABELS[job.status]}
                             {isClipActive(job) && job.progress !== null
                               ? ` • ${job.progress.toFixed(1)}%`
                               : ""}

@@ -89,6 +89,10 @@ class ClipJob:
     crop_cx: float | None = None
     crop_cy: float | None = None
     segments: list[EditSegment] | None = None
+    subtitles: bool = False
+    subtitle_status: str = "none"
+    subtitle_language: str | None = None
+    phase: str = "queued"
     error: str | None = None
     error_code: str | None = None
     created_at: datetime = field(
@@ -154,6 +158,13 @@ class ClipManager:
         crop_cx = request.crop_cx
         crop_cy = request.crop_cy
 
+        if request.subtitles is None:
+            subtitles_enabled = settings.subtitles_enabled
+        else:
+            subtitles_enabled = bool(request.subtitles)
+
+        subtitle_language = request.subtitle_language
+
         edit_segments: list[EditSegment] | None = None
 
         if request.mode == "edit":
@@ -190,6 +201,8 @@ class ClipManager:
                 crop_cx=crop_cx,
                 crop_cy=crop_cy,
                 segments=edit_segments,
+                subtitles=subtitles_enabled,
+                subtitle_language=subtitle_language,
             )
             self._jobs[job.clip_id] = job
             jobs.append(job)
@@ -508,7 +521,7 @@ class ClipManager:
             clip_dir.mkdir(parents=True, exist_ok=True)
             output_path = clip_dir / "clip.mp4"
 
-            self._update(job, status="processing", progress=0.0)
+            self._update(job, status="processing", progress=0.0, phase="rendering")
 
             if job.mode == "edit":
                 self._run_ffmpeg_edit(job, output_path)
@@ -531,6 +544,9 @@ class ClipManager:
             if job.cancel_event.is_set():
                 raise ClipCancelled()
 
+            if job.subtitles:
+                self._apply_subtitles(job, output_path, clip_dir)
+
             start_label = self._format_seconds(job.start_seconds)
             end_label = self._format_seconds(job.end_seconds)
             filename = sanitize_filename(
@@ -543,6 +559,7 @@ class ClipManager:
                 job,
                 status="completed",
                 progress=100.0,
+                phase="done",
                 filename=filename,
                 file_path=output_path.resolve(),
                 error=None,
@@ -583,6 +600,71 @@ class ClipManager:
                 )
 
             self._remove_clip_dir(clip_id)
+
+    def _apply_subtitles(
+        self,
+        job: ClipJob,
+        output_path: Path,
+        clip_dir: Path,
+    ) -> None:
+        from subtitles import (
+            SubtitlesCancelled,
+            SubtitlesTimeout,
+            SubtitlesUnavailable,
+            burn,
+            generate,
+        )
+
+        srt_path = clip_dir / "clip.srt"
+        burned_path = clip_dir / "clip_sub.mp4"
+
+        try:
+            self._update(job, phase="transcribing", progress=88.0)
+            generate(
+                output_path,
+                srt_path,
+                language=job.subtitle_language,
+                timeout=settings.subtitle_timeout_seconds,
+                cancel_event=job.cancel_event,
+            )
+
+            if job.cancel_event.is_set():
+                raise ClipCancelled()
+
+            self._update(job, phase="burning", progress=96.0)
+            burn(output_path, burned_path, srt_path)
+
+            if burned_path.exists() and burned_path.stat().st_size > 0:
+                shutil.move(str(burned_path), str(output_path))
+                self._update(job, subtitle_status="done", phase="done")
+            else:
+                self._update(job, subtitle_status="failed", phase="done")
+        except ClipCancelled:
+            raise
+        except SubtitlesCancelled:
+            raise ClipCancelled()
+        except SubtitlesTimeout as error:
+            logger.info("Subtitle %s timeout: %s", job.clip_id, error)
+            self._update(job, subtitle_status="failed", phase="done")
+        except SubtitlesUnavailable as error:
+            message = str(error)
+            logger.info("Subtitle %s dilewati: %s", job.clip_id, message)
+
+            if "tidak tersedia" in message or "gagal dimuat" in message:
+                self._update(
+                    job, subtitle_status="unavailable", phase="done"
+                )
+            else:
+                self._update(job, subtitle_status="failed", phase="done")
+        except Exception:
+            logger.exception("Subtitle %s gagal.", job.clip_id)
+            self._update(job, subtitle_status="failed", phase="done")
+        finally:
+            for path in (srt_path, burned_path):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _prepare_video_filter(self, job: ClipJob, clip_dir: Path) -> str:
         if job.mode == "framing" and job.source_file_path:
@@ -923,7 +1005,7 @@ class ClipManager:
                             continue
 
                         progress = min(
-                            99.0,
+                            85.0,
                             round((out_seconds / duration) * 100, 1),
                         )
                         self._update(job, progress=progress)
@@ -997,6 +1079,9 @@ class ClipManager:
             ]
             if job.segments
             else None,
+            "subtitles": job.subtitles,
+            "subtitle_status": job.subtitle_status,
+            "phase": job.phase,
             "error": job.error,
             "error_code": job.error_code,
             "created_at": job.created_at,

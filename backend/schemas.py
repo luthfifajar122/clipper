@@ -68,6 +68,8 @@ class ClipRequest(BaseModel):
     crop_cx: float | None = None
     crop_cy: float | None = None
     segments: list[EditSegment] | None = None
+    subtitles: bool | None = None
+    subtitle_language: str | None = None
 
 
 class ClipResponse(BaseModel):
@@ -86,5 +88,10 @@ class ClipResponse(BaseModel):
     crop_cx: float | None = None
     crop_cy: float | None = None
     segments: list[EditSegment] | None = None
+    subtitles: bool = False
+    subtitle_status: Literal["none", "done", "failed", "unavailable"] = "none"
+    phase: Literal[
+        "queued", "rendering", "transcribing", "burning", "done"
+    ] = "queued"
     created_at: datetime
     updated_at: datetime
