@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Scissors,
-  Play,
   Sparkles,
   Video,
   Download,
@@ -80,8 +79,6 @@ const CLIP_STATUS_LABELS: Record<ClipStatus, string> = {
 const CLIP_PHASE_LABELS: Record<ClipJob["phase"], string> = {
   queued: "Mengantre",
   rendering: "Merender",
-  transcribing: "Membuat subtitle (transkripsi)…",
-  burning: "Menanam subtitle…",
   done: "Selesai",
 };
 
@@ -231,8 +228,6 @@ export default function Home() {
   const [clipEnd, setClipEnd] = useState("");
   const [clipSplit, setClipSplit] = useState("30");
   const [clipTracking, setClipTracking] = useState(false);
-  const [clipSubtitles, setClipSubtitles] = useState(false);
-  const [clipSubtitleLang, setClipSubtitleLang] = useState("auto");
   const [clipCrop, setClipCrop] = useState({ x: 0.5, y: 0.5 });
   const [editStage, setEditStage] = useState<"range" | "crop">("range");
   const [editRows, setEditRows] = useState<EditRow[]>([]);
@@ -675,8 +670,6 @@ export default function Home() {
         job_id: downloadJob.job_id,
         mode: clipMode,
         tracking: clipTracking,
-        subtitles: clipSubtitles,
-        subtitle_language: clipSubtitleLang,
       };
 
       if (clipMode === "edit") {
@@ -1452,41 +1445,6 @@ export default function Home() {
                     ))}
                   </div>
 
-                  <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                    <label className="flex items-start gap-3">
-                      <input
-                        type="checkbox"
-                        checked={clipSubtitles}
-                        onChange={(event) =>
-                          setClipSubtitles(event.target.checked)
-                        }
-                        className="mt-0.5 h-4 w-4 accent-violet-600"
-                      />
-                      <span className="text-sm">
-                        <span className="font-medium text-zinc-200">
-                          Subtitle Otomatis (Burn-in)
-                        </span>
-                        <span className="mt-0.5 block text-xs text-zinc-500">
-                          Transkripsi audio lalu tanam subtitle ke video.
-                          Klip panjang bisa beberapa menit.
-                        </span>
-                      </span>
-                    </label>
-                    {clipSubtitles && (
-                      <select
-                        value={clipSubtitleLang}
-                        onChange={(event) =>
-                          setClipSubtitleLang(event.target.value)
-                        }
-                        className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-violet-500"
-                      >
-                        <option value="auto">Bahasa: Auto</option>
-                        <option value="id">Bahasa: Indonesia</option>
-                        <option value="en">Bahasa: Inggris</option>
-                      </select>
-                    )}
-                  </div>
-
                   <button
                     type="button"
                     onClick={handleStartClips}
@@ -1580,44 +1538,6 @@ export default function Home() {
                     </span>
                   </span>
                 </label>
-              )}
-
-              {(clipMode === "manual" ||
-                clipMode === "auto" ||
-                clipMode === "framing") && (
-                <div className="mt-3 flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <label className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      checked={clipSubtitles}
-                      onChange={(event) =>
-                        setClipSubtitles(event.target.checked)
-                      }
-                      className="mt-0.5 h-4 w-4 accent-violet-600"
-                    />
-                    <span className="text-sm">
-                      <span className="font-medium text-zinc-200">
-                        Subtitle Otomatis (Burn-in)
-                      </span>
-                      <span className="mt-0.5 block text-xs text-zinc-500">
-                        Transkripsi audio lalu tanam subtitle ke video.
-                      </span>
-                    </span>
-                  </label>
-                  {clipSubtitles && (
-                    <select
-                      value={clipSubtitleLang}
-                      onChange={(event) =>
-                        setClipSubtitleLang(event.target.value)
-                      }
-                      className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-violet-500"
-                    >
-                      <option value="auto">Bahasa: Auto</option>
-                      <option value="id">Bahasa: Indonesia</option>
-                      <option value="en">Bahasa: Inggris</option>
-                    </select>
-                  )}
-                </div>
               )}
 
               {(clipMode === "manual" ||
@@ -1756,13 +1676,6 @@ export default function Home() {
                 Memotong video otomatis.
               </p>
             </button>
-            <div className="bg-[#09090b] p-4 rounded-xl">
-              <Play className="text-violet-400 mb-3" />
-              <p className="font-medium text-sm">Auto Subtitle</p>
-              <p className="text-xs text-zinc-500 mt-1">
-                Membuat subtitle video.
-              </p>
-            </div>
           </div>
         </div>
       </section>

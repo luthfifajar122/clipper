@@ -9,10 +9,6 @@ services:
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
       DOWNLOAD_STORAGE_DIR: /app/storage/downloads
       CLIP_STORAGE_DIR: /app/storage/clips
-      WHISPER_CACHE_DIR: /app/storage/whisper
-      WHISPER_BEAM_SIZE: "1"
-      WHISPER_CPU_THREADS: "0"
-      SUBTITLE_TIMEOUT_SECONDS: "900"
     volumes:
       - backend_storage:/app/storage
     restart: unless-stopped

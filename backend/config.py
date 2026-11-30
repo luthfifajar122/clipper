@@ -95,22 +95,6 @@ class Settings:
             "TRACKING_MIN_ACTIVITY", 0.08, minimum=0.0
         )
         self.max_edit_segments = _int_env("MAX_EDIT_SEGMENTS", 20)
-        self.subtitles_enabled = _bool_env("SUBTITLES_ENABLED", False)
-        self.whisper_model = os.getenv("WHISPER_MODEL", "base")
-        self.whisper_language = os.getenv("WHISPER_LANGUAGE", "auto")
-        self.whisper_compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
-        self.whisper_beam_size = _int_env("WHISPER_BEAM_SIZE", 1, minimum=1)
-        self.whisper_cpu_threads = _int_env("WHISPER_CPU_THREADS", 0, minimum=0)
-        self.subtitle_timeout_seconds = _int_env(
-            "SUBTITLE_TIMEOUT_SECONDS", 900, minimum=30
-        )
-        self.subtitle_font_size = _int_env("SUBTITLE_FONT_SIZE", 48)
-        self.whisper_cache_dir = Path(
-            os.getenv(
-                "WHISPER_CACHE_DIR",
-                str(BASE_DIR / "storage" / "whisper"),
-            )
-        ).expanduser().resolve()
 
 
 settings = Settings()

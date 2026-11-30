@@ -77,9 +77,7 @@ export type ClipJob = {
   crop_cx: number | null;
   crop_cy: number | null;
   segments: EditSegment[] | null;
-  subtitles: boolean;
-  subtitle_status: "none" | "done" | "failed" | "unavailable";
-  phase: "queued" | "rendering" | "transcribing" | "burning" | "done";
+  phase: "queued" | "rendering" | "done";
   error: string | null;
   error_code: string | null;
   created_at: string;
@@ -96,8 +94,6 @@ export type ClipRequest = {
   crop_cx?: number;
   crop_cy?: number;
   segments?: EditSegment[];
-  subtitles?: boolean;
-  subtitle_language?: string;
 };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
